@@ -4,6 +4,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/panic.h>
 #include <linux/pci.h>
 
 #include "../pci.h"
@@ -63,6 +64,14 @@ static const struct ath12k_pci_ops ath12k_wifi7_pci_ops_qcn9274 = {
 static int ath12k_wifi7_pci_bus_wake_up(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	/*
+	 * Panic context: the other CPUs are stopped and IRQs are off, so the M0
+	 * wake mhi_device_get_sync() waits for may never be seen. A non-zero
+	 * return also skips the matching release.
+	 */
+	if (panic_in_progress())
+		return -EBUSY;
 
 	return mhi_device_get_sync(ab_pci->mhi_ctrl->mhi_dev);
 }
