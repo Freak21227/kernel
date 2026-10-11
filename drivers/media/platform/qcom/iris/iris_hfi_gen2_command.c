@@ -339,7 +339,7 @@ static int iris_hfi_gen2_set_picture_order_count(struct iris_inst *inst, u32 pla
 {
 	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
 	u32 port = iris_hfi_gen2_get_port(inst, plane);
-	u32 poc = 0;
+	u32 poc = inst->fw_caps[POC].value;
 
 	inst_hfi_gen2->src_subcr_params.pic_order_cnt = poc;
 
