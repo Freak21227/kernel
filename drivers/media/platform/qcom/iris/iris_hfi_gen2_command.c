@@ -408,6 +408,15 @@ static int iris_hfi_gen2_set_colorspace(struct iris_inst *inst, u32 plane)
 	color_info = iris_hfi_gen2_get_color_info(matrix_coeff, transfer_char, primaries,
 						  colour_description_present_flag, full_range,
 						  video_format, video_signal_type_present_flag);
+	/*
+	 * Once the firmware has reported the stream's colour info, a decoder sends that
+	 * value back unchanged. Rebuilding it from the V4L2 colorimetry does not round-trip
+	 * (an "unspecified" primaries/transfer becomes reserved, video_format is lost), and
+	 * any difference raises the same source change again every time the bitstream
+	 * port is restarted.
+	 */
+	if (inst->domain == DECODER && inst_hfi_gen2->fw_color_info_valid)
+		color_info = inst_hfi_gen2->fw_color_info;
 
 	inst_hfi_gen2->src_subcr_params.color_info = color_info;
 

@@ -23,6 +23,8 @@ struct iris_core;
  * @hfi_frame_info: structure of frame info
  * @src_subcr_params: subscription params to fw on input port
  * @dst_subcr_params: subscription params to fw on output port
+ * @fw_color_info: colour info the firmware last reported for the bitstream
+ * @fw_color_info_valid: @fw_color_info holds a firmware report
  */
 struct iris_inst_hfi_gen2 {
 	struct iris_inst		inst;
@@ -32,6 +34,8 @@ struct iris_inst_hfi_gen2 {
 	struct iris_hfi_frame_info	hfi_frame_info;
 	struct hfi_subscription_params	src_subcr_params;
 	struct hfi_subscription_params	dst_subcr_params;
+	u32				fw_color_info;
+	bool				fw_color_info_valid;
 };
 
 void iris_hfi_gen2_sys_ops_init(struct iris_core *core);

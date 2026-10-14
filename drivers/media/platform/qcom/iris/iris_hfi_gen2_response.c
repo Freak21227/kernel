@@ -549,6 +549,8 @@ static void iris_hfi_gen2_read_input_subcr_params(struct iris_inst *inst)
 	struct v4l2_ctrl *ctrl;
 
 	subsc_params = inst_hfi_gen2->src_subcr_params;
+	inst_hfi_gen2->fw_color_info = subsc_params.color_info;
+	inst_hfi_gen2->fw_color_info_valid = true;
 	width = (subsc_params.bitstream_resolution &
 		HFI_BITMASK_BITSTREAM_WIDTH) >> 16;
 	height = subsc_params.bitstream_resolution &
