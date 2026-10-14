@@ -25,6 +25,8 @@ struct iris_core;
  * @dst_subcr_params: subscription params to fw on output port
  * @fw_color_info: colour info the firmware last reported for the bitstream
  * @fw_color_info_valid: @fw_color_info holds a firmware report
+ * @fw_bitstream_resolution: bitstream resolution the firmware last reported
+ * @fw_bitstream_resolution_valid: @fw_bitstream_resolution holds a firmware report
  */
 struct iris_inst_hfi_gen2 {
 	struct iris_inst		inst;
@@ -36,6 +38,8 @@ struct iris_inst_hfi_gen2 {
 	struct hfi_subscription_params	dst_subcr_params;
 	u32				fw_color_info;
 	bool				fw_color_info_valid;
+	u32				fw_bitstream_resolution;
+	bool				fw_bitstream_resolution_valid;
 };
 
 void iris_hfi_gen2_sys_ops_init(struct iris_core *core);

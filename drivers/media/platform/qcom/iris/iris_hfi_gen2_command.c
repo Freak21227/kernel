@@ -200,6 +200,14 @@ static int iris_hfi_gen2_set_bitstream_resolution(struct iris_inst *inst, u32 pl
 		width = inst->fmt_src->fmt.pix_mp.width;
 		height = inst->fmt_src->fmt.pix_mp.height;
 		resolution = iris_hfi_get_aligned_resolution(inst, width, height);
+		/*
+		 * As with the colour info: once the firmware has reported the stream's
+		 * resolution, send that back. HEVC aligns to 32 here (1280x720 goes out as
+		 * 1280x736, 1920x1080 as 1920x1088), which differs from what the firmware
+		 * parsed and raises the source change again on every bitstream port restart.
+		 */
+		if (inst_hfi_gen2->fw_bitstream_resolution_valid)
+			resolution = inst_hfi_gen2->fw_bitstream_resolution;
 		inst_hfi_gen2->src_subcr_params.bitstream_resolution = resolution;
 		payload_type = HFI_PAYLOAD_U32;
 	} else {
