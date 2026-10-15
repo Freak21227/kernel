@@ -98,6 +98,20 @@ enum scmi_qcom_memlat_hw_type {
  *            at or below this ceiling; a monitor with @ipm_ceil == 0 is a
  *            "compute" monitor and scales passively with cpufreq.
  * @table_len: number of valid rows in @table.
+ * @fe_stall_floor: front-end-stall threshold, in percent.
+ * @wb_pct_thres: write-back percentage at or above which a CPU may also vote
+ *                when its IPM is at or below @wb_filter_ipm.
+ * @wb_filter_ipm: IPM limit for the write-back path above.
+ * @freq_scale_pct: extra CPU frequency, in percent, added before the table
+ *                  lookup for a latency-bound CPU running between
+ *                  @freq_scale_floor_mhz and @freq_scale_ceil_mhz (0: off).
+ * @freq_scale_ceil_mhz: upper CPU frequency limit of the scaling, in MHz.
+ * @freq_scale_floor_mhz: lower CPU frequency limit of the scaling, in MHz.
+ *
+ * @fe_stall_floor, @wb_pct_thres, @wb_filter_ipm and the @freq_scale_* fields
+ * are sent (MEMLAT_FE_STALL_FLOOR, MEMLAT_WB_PCT, MEMLAT_IPM_FILTER,
+ * MEMLAT_FREQ_SCALE_*) only when the SoC's &scmi_qcom_memlat_cfg_data.mon_tunables
+ * is set; otherwise the firmware keeps its own defaults for them.
  */
 struct scmi_qcom_monitor_cfg {
 	const struct scmi_qcom_map_table *table;
@@ -106,6 +120,12 @@ struct scmi_qcom_monitor_cfg {
 	u32 cpu_mask;
 	u32 ipm_ceil;
 	u32 table_len;
+	u32 fe_stall_floor;
+	u32 wb_pct_thres;
+	u32 wb_filter_ipm;
+	u32 freq_scale_pct;
+	u32 freq_scale_ceil_mhz;
+	u32 freq_scale_floor_mhz;
 };
 
 struct scmi_qcom_memory_cfg {
@@ -123,6 +143,8 @@ struct scmi_qcom_memlat_cfg_data {
 	const struct scmi_qcom_memory_cfg *memory_cfg;
 	const u32 *common_ev;
 	bool cpucp_legacy_freq_method;
+	/* also send fe_stall_floor, wb_* and freq_scale_* for every monitor */
+	bool mon_tunables;
 	u32 cpucp_sample_ms;
 	u32 memory_cnt;
 };
@@ -763,6 +785,39 @@ static const struct scmi_qcom_memory_cfg hamoa_memory_cfg[] = {
 	},
 };
 
+/*
+ * Kaanapali per-monitor tuneables, taken from the Android BSP that ships on
+ * Kaanapali devices (same CPUCP firmware, same monitors, same cpufreq->memfreq
+ * maps and the same DDR/LLCC frequency tables as below):
+ *  - its memlat driver programs every monitor with fe/be stall floor 0,
+ *    wb_pct 100, ipm filter 25000 and freq_scale off (0 %, 5000/5000 MHz);
+ *  - its boot script then sets ipm_ceil: DDR gold 3000, prime 13000 (plus
+ *    freq_scale 25 % between 1500 and 2800 MHz), prime-latfloor 300000;
+ *    DDR_QOS gold 700, prime 350, prime-latfloor 300000; LLCC keeps the
+ *    driver default of 400;
+ *  - the memlat sample period stays at the driver default of 8 ms.
+ * Compute monitors (ipm_ceil 0 here) follow cpufreq whatever these say.
+ *
+ * wb_filter_ipm is 0 rather than Android's 25000: the write-back path
+ * (wb_pct >= wb_pct_thres && ipm <= wb_filter_ipm votes the raw CPU
+ * frequency, bypassing ipm_ceil) needs the WB and ACC counters, and neither
+ * kaanapali_*_grp_ev above nor Android's device tree wires them on this SoC.
+ * Android's 25000 is only inert as long as the firmware really sees those
+ * two slots as unset; 0 keeps the path inert whatever the firmware computes
+ * for wb_pct (ipm is >= 1 for any CPU that retired instructions), so
+ * ipm_ceil is the only gate, exactly as on Android.
+ */
+#define KAANAPALI_MON_TUNABLES(_pct, _floor_mhz, _ceil_mhz)	\
+	.fe_stall_floor = 0,					\
+	.be_stall_floor = 0,					\
+	.wb_pct_thres = 100,					\
+	.wb_filter_ipm = 0,					\
+	.freq_scale_pct = (_pct),				\
+	.freq_scale_floor_mhz = (_floor_mhz),			\
+	.freq_scale_ceil_mhz = (_ceil_mhz)
+
+#define KAANAPALI_MON_DEFAULTS	KAANAPALI_MON_TUNABLES(0, 5000, 5000)
+
 static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 	{
 		.memory_type = MEMLAT_HW_DDR,
@@ -774,10 +829,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 		.memory_range = { .min_freq_khz = 547000, .max_freq_khz = 5333000 },
 		.monitor_cfg = (const struct scmi_qcom_monitor_cfg[]) {
 			{
+				/* Android "gold" */
 				.name = "mon_0",
 				.cpu_mask = 0x3f,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 3000,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 6,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 787, .mem_freq_mhz = 547 },
@@ -789,10 +845,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime" */
 				.name = "mon_1",
 				.cpu_mask = 0xc0,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 13000,
+				KAANAPALI_MON_TUNABLES(25, 1500, 2800),
 				.table_len = 8,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 614, .mem_freq_mhz = 547 },
@@ -806,8 +863,10 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "gold-compute" */
 				.name = "mon_2",
 				.cpu_mask = 0xff,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 2035, .mem_freq_mhz = 547 },
@@ -815,10 +874,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime-latfloor" */
 				.name = "mon_3",
 				.cpu_mask = 0xc0,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 300000,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 2726, .mem_freq_mhz = 547 },
@@ -837,10 +897,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 		.memory_range = { .min_freq_khz = 282000, .max_freq_khz = 1350000 },
 		.monitor_cfg = (const struct scmi_qcom_monitor_cfg[]) {
 			{
+				/* Android "gold" */
 				.name = "mon_0",
 				.cpu_mask = 0x3f,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 400,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 5,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 787, .mem_freq_mhz = 282 },
@@ -851,10 +912,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime" */
 				.name = "mon_1",
 				.cpu_mask = 0xc0,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 400,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 8,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 614, .mem_freq_mhz = 282 },
@@ -868,8 +930,10 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "gold-compute" */
 				.name = "mon_2",
 				.cpu_mask = 0xff,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 2035, .mem_freq_mhz = 282 },
@@ -888,10 +952,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 		.memory_range = { .min_freq_khz = 0, .max_freq_khz = 1 },
 		.monitor_cfg = (const struct scmi_qcom_monitor_cfg[]) {
 			{
+				/* Android "gold" (all eight CPUs) */
 				.name = "mon_0",
 				.cpu_mask = 0xff,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 700,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 2035, .mem_freq_mhz = 0 },
@@ -899,10 +964,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime" */
 				.name = "mon_1",
 				.cpu_mask = 0xc0,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 350,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 1574, .mem_freq_mhz = 0 },
@@ -910,10 +976,11 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime-latfloor" */
 				.name = "mon_2",
 				.cpu_mask = 0xc0,
-				.ipm_ceil = 20000000,
-				.be_stall_floor = 1,
+				.ipm_ceil = 300000,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 2131, .mem_freq_mhz = 0 },
@@ -921,8 +988,10 @@ static const struct scmi_qcom_memory_cfg kaanapali_memory_cfg[] = {
 				}
 			},
 			{
+				/* Android "prime-compute" */
 				.name = "mon_3",
 				.cpu_mask = 0xc0,
+				KAANAPALI_MON_DEFAULTS,
 				.table_len = 2,
 				.table = (const struct scmi_qcom_map_table[]) {
 					{ .cpu_freq_mhz = 3513, .mem_freq_mhz = 0 },
@@ -953,7 +1022,8 @@ static const struct scmi_qcom_memlat_cfg_data kaanapali_memlat_data = {
 	.memory_cfg = kaanapali_memory_cfg,
 	.common_ev = kaanapali_common_ev,
 	.cpucp_legacy_freq_method = true,
-	.cpucp_sample_ms = 4,
+	.mon_tunables = true,
+	.cpucp_sample_ms = 8,
 	.memory_cnt = ARRAY_SIZE(kaanapali_memory_cfg),
 };
 
@@ -1050,6 +1120,34 @@ static int configure_cpucp_mon(struct device *dev, struct scmi_qcom_memlat_info 
 	ret = memlat_set_param(info, &scalar, sizeof(scalar), MEMLAT_BE_STALL_FLOOR);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to set be_stall_floor for %s\n", mon->name);
+
+	if (info->cfg_data->mon_tunables) {
+		const struct {
+			const char *what;
+			u32 param_id;
+			u32 val;
+		} extra[] = {
+			{ "fe_stall_floor", MEMLAT_FE_STALL_FLOOR, mon->fe_stall_floor },
+			{ "wb_pct", MEMLAT_WB_PCT, mon->wb_pct_thres },
+			{ "ipm_filter", MEMLAT_IPM_FILTER, mon->wb_filter_ipm },
+			{ "freq_scale_pct", MEMLAT_FREQ_SCALE_PCT, mon->freq_scale_pct },
+			{ "freq_scale_ceil", MEMLAT_FREQ_SCALE_CEIL_MHZ, mon->freq_scale_ceil_mhz },
+			{ "freq_scale_floor", MEMLAT_FREQ_SCALE_FLOOR_MHZ, mon->freq_scale_floor_mhz },
+		};
+
+		/*
+		 * Optional: on failure the firmware keeps its default for that
+		 * parameter, which still leaves a working monitor, so do not
+		 * fail the probe (and lose bus scaling) over it.
+		 */
+		for (i = 0; i < ARRAY_SIZE(extra); i++) {
+			scalar.val = cpu_to_le32(extra[i].val);
+			ret = memlat_set_param(info, &scalar, sizeof(scalar), extra[i].param_id);
+			if (ret < 0)
+				dev_warn(dev, "failed to set %s for %s/%s: %d\n",
+					 extra[i].what, cfg->name, mon->name, ret);
+		}
+	}
 
 	map.hw_type = cpu_to_le32(cfg->memory_type);
 	map.mon_idx = cpu_to_le32(monitor_index);
@@ -1169,6 +1267,10 @@ static int scmi_qcom_memlat_configure_events(struct scmi_device *sdev,
 	ret = ops->start_activity(ph, NULL, 0, MEMLAT_ALGO_STR, MEMLAT_START_TIMER);
 	if (ret < 0)
 		return dev_err_probe(&sdev->dev, ret, "failed to start memory group timer\n");
+
+	dev_info(&sdev->dev, "memlat started, sample %u ms%s\n",
+		 info->cfg_data->cpucp_sample_ms,
+		 info->cfg_data->mon_tunables ? ", per-monitor tunables sent" : "");
 
 	for (i = 0; i < info->memory_cnt; i++) {
 		struct scmi_qcom_memory_info *memory = info->memory[i];
