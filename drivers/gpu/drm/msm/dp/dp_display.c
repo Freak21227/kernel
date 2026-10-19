@@ -431,7 +431,15 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 
 	guard(mutex)(&dp->plugged_lock);
 
-	if (dp->plugged && dp->sink_configured && !dp->link_lost)
+	/*
+	 * Nothing to do for a sink that is set up, unless the USB-C mux
+	 * changed the lanes routed to DisplayPort without an unplug (e.g.
+	 * the sink gave up USB3): then read the link capabilities again
+	 * below, so that the modes userspace probes next fit the new lane
+	 * count.
+	 */
+	if (dp->plugged && dp->sink_configured && !dp->link_lost &&
+	    !msm_dp_panel_routed_lanes_changed(dp->panel))
 		return 0;
 
 	/*
@@ -610,7 +618,7 @@ static int msm_dp_init_sub_modules(struct msm_dp_display_private *dp)
 		goto error_link;
 	}
 
-	dp->panel = msm_dp_panel_get(dev, dp->aux, dp->link, dp->link_base,
+	dp->panel = msm_dp_panel_get(dev, dp->aux, dp->link, phy, dp->link_base,
 				     dp->mst2link_base, dp->mst3link_base, dp->pixel_base[0]);
 	if (IS_ERR(dp->panel)) {
 		rc = PTR_ERR(dp->panel);
