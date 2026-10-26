@@ -280,6 +280,9 @@ static const struct qmi_msg_handler ipa_6_0_client_msg_handlers[] = {
 	},
 	{ },
 };
+/* Filter statistics table entries managed by the modem (IPA v5.5+) */
+#define IPA_QMI_FILTER_STATS_START	64
+#define IPA_QMI_FILTER_STATS_COUNT	191
 
 /* Return a pointer to an init modem driver request structure, which contains
  * configuration parameters for the modem.  The modem may be started multiple
@@ -413,10 +416,26 @@ init_modem_driver_req(struct ipa_qmi *ipa_qmi)
 		req.per_stats_smem_info.start = (u32)ipa->smem_iova;
 	}
 
-	/* The smem info fields are only valid for IPA v5.5+ */
-	if (ipa->version >= IPA_VERSION_5_5 && ipa->smem_size_raw) {
+	/* Newer modems manage part of the filter statistics table */
+	mem = ipa_mem_find(ipa, IPA_MEM_STATS_FILTER_ROUTE);
+	if (mem && mem->size && ipa->version >= IPA_VERSION_5_5) {
+		req.filter_stats_info_valid = 1;
+		req.filter_stats_info.start = ipa->mem_offset + mem->offset;
+		req.filter_stats_info.size = IPA_QMI_FILTER_STATS_COUNT * 16;
+		req.filter_stats_info.start_index = IPA_QMI_FILTER_STATS_START;
+		req.filter_stats_info.end_index = IPA_QMI_FILTER_STATS_START +
+						  IPA_QMI_FILTER_STATS_COUNT - 1;
+	}
+
+	/* Newer modems are told the size of the SMEM region, and use its
+	 * first 2KB for peripheral statistics.
+	 */
+	if (ipa->smem_item_size && ipa->version >= IPA_VERSION_5_5) {
 		req.smem_info_valid = 1;
-		req.smem_info.size = ipa->smem_size_raw;
+		req.smem_info.size = ipa->smem_item_size;
+		req.per_stats_smem_info_valid = 1;
+		req.per_stats_smem_info.start = ipa->smem_addr;
+		req.per_stats_smem_info.size = SZ_2K;
 	}
 
 	return &req;
