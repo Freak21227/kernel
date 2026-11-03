@@ -488,7 +488,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 		drm_edid_connector_update(dp->msm_dp_display.connector, NULL);
 
 	/* triggered by irq_hdp with sink_count = 0 */
-	if (dp->link->sink_count == 0)
+	if (dp->link->sink_count == 0 || !dp->msm_dp_display.power_on)
 		msm_dp_display_host_phy_exit(dp);
 
 	/*
@@ -740,8 +740,10 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
 
-	if (!msm_dp_display->power_on)
+	if (!msm_dp_display->power_on) {
+		msm_dp_display_host_phy_exit(dp);
 		return 0;
+	}
 
 	msm_dp_panel_disable_vsc_sdp(msm_dp_panel);
 
