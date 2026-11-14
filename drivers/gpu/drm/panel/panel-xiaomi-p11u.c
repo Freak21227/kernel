@@ -18,6 +18,8 @@
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -33,6 +35,7 @@ struct xiaomi_p11u {
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	struct drm_connector *connector;
 };
 
 /* Power-up order and delays follow the vendor "dsi_panel_pwr_supply_p11u". */
@@ -84,9 +87,39 @@ static void xiaomi_p11u_reset(struct xiaomi_p11u *ctx)
 	usleep_range(10000, 11000);
 }
 
-static int xiaomi_p11u_on(struct xiaomi_p11u *ctx)
+/*
+ * Refresh rate selection, from the vendor timing nodes: all modes share the
+ * same timings and DSI clock, only register 0x6c differs.
+ */
+static u8 xiaomi_p11u_rate_reg(int vrefresh)
+{
+	switch (vrefresh) {
+	case 120:
+		return 0x00;
+	case 90:
+		return 0x02;
+	default:
+		return 0x01;	/* 60 Hz */
+	}
+}
+
+static int xiaomi_p11u_vrefresh(struct xiaomi_p11u *ctx)
+{
+	struct drm_connector_state *conn_state;
+
+	if (!ctx->connector)
+		return 60;
+	conn_state = ctx->connector->state;
+	if (!conn_state || !conn_state->crtc || !conn_state->crtc->state)
+		return 60;
+
+	return drm_mode_vrefresh(&conn_state->crtc->state->mode);
+}
+
+static int xiaomi_p11u_on(struct xiaomi_p11u *ctx, int vrefresh)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	const u8 rate[] = { 0x6c, xiaomi_p11u_rate_reg(vrefresh) };
 
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
@@ -142,7 +175,7 @@ static int xiaomi_p11u_on(struct xiaomi_p11u *ctx)
 	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x0000);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6b, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x02);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6c, 0x01);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, rate, sizeof(rate));
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6d, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x70,
 				     0x12, 0x00, 0x00, 0xab, 0x30, 0x80, 0x0a,
@@ -265,6 +298,7 @@ static int xiaomi_p11u_prepare(struct drm_panel *panel)
 	struct xiaomi_p11u *ctx = to_xiaomi_p11u(panel);
 	struct device *dev = &ctx->dsi->dev;
 	struct drm_dsc_picture_parameter_set pps;
+	int vrefresh = xiaomi_p11u_vrefresh(ctx);
 	int ret;
 
 	ret = xiaomi_p11u_power_on(ctx);
@@ -275,7 +309,9 @@ static int xiaomi_p11u_prepare(struct drm_panel *panel)
 
 	xiaomi_p11u_reset(ctx);
 
-	ret = xiaomi_p11u_on(ctx);
+	dev_dbg(dev, "Powering on at %d Hz\n", vrefresh);
+
+	ret = xiaomi_p11u_on(ctx, vrefresh);
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
 		goto err_power_off;
@@ -322,25 +358,40 @@ static int xiaomi_p11u_unprepare(struct drm_panel *panel)
 }
 
 /* Command mode panel: the porches only feed the DSI clock calculation. */
-static const struct drm_display_mode xiaomi_p11u_mode = {
-	.clock = (1200 + 64 + 32 + 64) * (2608 + 64 + 32 + 64) * 60 / 1000,
-	.hdisplay = 1200,
-	.hsync_start = 1200 + 64,
-	.hsync_end = 1200 + 64 + 32,
-	.htotal = 1200 + 64 + 32 + 64,
-	.vdisplay = 2608,
-	.vsync_start = 2608 + 64,
-	.vsync_end = 2608 + 64 + 32,
-	.vtotal = 2608 + 64 + 32 + 64,
-	.width_mm = 73,
-	.height_mm = 158,
-	.type = DRM_MODE_TYPE_DRIVER,
+#define XIAOMI_P11U_MODE(hz, mode_type) {					\
+	.clock = (1200 + 64 + 32 + 64) * (2608 + 64 + 32 + 64) * (hz) / 1000,	\
+	.hdisplay = 1200,							\
+	.hsync_start = 1200 + 64,						\
+	.hsync_end = 1200 + 64 + 32,						\
+	.htotal = 1200 + 64 + 32 + 64,						\
+	.vdisplay = 2608,							\
+	.vsync_start = 2608 + 64,						\
+	.vsync_end = 2608 + 64 + 32,						\
+	.vtotal = 2608 + 64 + 32 + 64,						\
+	.width_mm = 73,								\
+	.height_mm = 158,							\
+	.type = (mode_type),							\
+}
+
+static const struct drm_display_mode xiaomi_p11u_modes[] = {
+	XIAOMI_P11U_MODE(120, DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED),
+	XIAOMI_P11U_MODE(90, DRM_MODE_TYPE_DRIVER),
+	XIAOMI_P11U_MODE(60, DRM_MODE_TYPE_DRIVER),
 };
 
 static int xiaomi_p11u_get_modes(struct drm_panel *panel,
 				 struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &xiaomi_p11u_mode);
+	struct xiaomi_p11u *ctx = to_xiaomi_p11u(panel);
+	int i, count = 0;
+
+	ctx->connector = connector;
+
+	for (i = 0; i < ARRAY_SIZE(xiaomi_p11u_modes); i++)
+		count += drm_connector_helper_get_modes_fixed(connector,
+							      &xiaomi_p11u_modes[i]);
+
+	return count;
 }
 
 static const struct drm_panel_funcs xiaomi_p11u_panel_funcs = {
