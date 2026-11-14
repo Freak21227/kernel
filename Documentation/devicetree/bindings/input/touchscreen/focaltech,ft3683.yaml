@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/focaltech,ft3683.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech FT3683 SPI touchscreen controller
+
+maintainers:
+  - Dmitry Torokhov <dmitry.torokhov@gmail.com>
+
+description:
+  The FocalTech FT3683 is a capacitive touchscreen controller with an SPI
+  interface, used with AMOLED panels. It runs its firmware from internal
+  flash. Coordinates are reported in 1/16 pixel units, so touchscreen-size-x
+  and touchscreen-size-y are 16 times the panel resolution.
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: focaltech,ft3683
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog supply
+
+  iovdd-supply:
+    description: I/O supply (1.8 V)
+
+  spi-max-frequency:
+    maximum: 15000000
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - avdd-supply
+  - iovdd-supply
+  - touchscreen-size-x
+  - touchscreen-size-y
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@0 {
+            compatible = "focaltech,ft3683";
+            reg = <0>;
+            spi-max-frequency = <15000000>;
+
+            interrupts-extended = <&tlmm 158 IRQ_TYPE_LEVEL_LOW>;
+            reset-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
+
+            avdd-supply = <&ts_avdd>;
+            iovdd-supply = <&ts_iovdd>;
+
+            touchscreen-size-x = <19200>;
+            touchscreen-size-y = <41728>;
+        };
+    };
