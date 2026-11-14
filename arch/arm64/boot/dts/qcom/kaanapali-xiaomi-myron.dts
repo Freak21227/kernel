@@ -114,6 +114,15 @@
 		pinctrl-names = "default";
 	};
 
+	/* Touch AVDD, switched by TLMM 117 ("touch_avdd_vreg") */
+	touch_avdd: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "touch_avdd";
+
+		gpio = <&tlmm 117 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
 	/*
 	 * Carve-outs of the stock FDT that kaanapali.dtsi does not describe.
 	 * With UEFI boot most of them are also absent from the UEFI memory map,
@@ -1014,6 +1023,34 @@
 	status = "okay";
 };
 
+&spi19 {
+	/* stock "mi_ts_spi_*_active": CLK at 4 mA, CS pulled up */
+	pinctrl-0 = <&ts_spi_data>, <&ts_spi_clk>, <&ts_spi_cs>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "focaltech,ft3683";
+		reg = <0>;
+		spi-max-frequency = <15000000>;
+
+		interrupts-extended = <&tlmm 158 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&touch_avdd>;
+		iovdd-supply = <&vreg_l4i_1p8>;
+
+		pinctrl-0 = <&ts_reset_active>, <&ts_int_active>;
+		pinctrl-1 = <&ts_reset_suspend>, <&ts_int_suspend>;
+		pinctrl-names = "default", "sleep";
+
+		/* 1200x2608 panel, 1/16 pixel units */
+		touchscreen-size-x = <19200>;
+		touchscreen-size-y = <41728>;
+	};
+};
+
 &tlmm {
 	/* Stock "qcom,gpios-reserved": 36-43, 74, 119-120, 144-147 */
 	gpio-reserved-ranges = <36 8>,  /* NFC eSE SPI */
@@ -1051,6 +1088,56 @@
 
 	panel_reset_suspend: panel-reset-suspend-state {
 		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	ts_spi_data: ts-spi-data-state {
+		/* MISO, MOSI */
+		pins = "gpio48", "gpio49";
+		function = "qup4_se0";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	ts_spi_clk: ts-spi-clk-state {
+		pins = "gpio50";
+		function = "qup4_se0";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	ts_spi_cs: ts-spi-cs-state {
+		pins = "gpio51";
+		function = "qup4_se0";
+		drive-strength = <6>;
+		bias-pull-up;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio66";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_reset_suspend: ts-reset-suspend-state {
+		pins = "gpio66";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio158";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	ts_int_suspend: ts-int-suspend-state {
+		pins = "gpio158";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
