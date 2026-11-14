@@ -936,9 +936,12 @@
 	status = "disabled";
 };
 
-/* The GPU is not brought up yet (needs firmware). */
 &gpu {
-	status = "disabled";
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/gen80200_zap.mbn";
 };
 
 /*
