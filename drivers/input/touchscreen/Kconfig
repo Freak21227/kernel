@@ -370,6 +370,20 @@ config TOUCHSCREEN_EXC3000
 	  To compile this driver as a module, choose M here: the
 	  module will be called exc3000.
 
+config TOUCHSCREEN_FOCALTECH_FT3683
+	tristate "FocalTech FT3683 SPI touchscreen"
+	depends on SPI
+	select CRC_CCITT
+	help
+	  Say Y here if you have a FocalTech FT3683 touchscreen controller
+	  connected to your system over SPI, as found on the Xiaomi
+	  POCO F8 Ultra.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech_ft3683.
+
 config TOUCHSCREEN_FUJITSU
 	tristate "Fujitsu serial touchscreen"
 	select SERIO
