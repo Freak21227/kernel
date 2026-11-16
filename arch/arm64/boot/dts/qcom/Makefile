@@ -52,6 +52,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-mtp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-qrd.dtb
 kaanapali-oneplus-infiniti-dtbs += kaanapali-oneplus-infiniti-common.dtb kaanapali-oneplus-infiniti-global.dtbo kaanapali-oneplus-infiniti-china.dtbo
 dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-infiniti-common.dtb kaanapali-oneplus-infiniti.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-xiaomi-myron.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= lemans-evk.dtb
 
 lemans-evk-camera-csi1-imx577-dtbs	:= lemans-evk.dtb lemans-evk-camera-csi1-imx577.dtbo
