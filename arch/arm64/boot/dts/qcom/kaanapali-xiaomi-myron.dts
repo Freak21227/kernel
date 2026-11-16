@@ -1133,6 +1133,16 @@
 	status = "okay";
 };
 
+/*
+ * Started by the bootloader and attached to (early_boot); the images are
+ * only used if it has to be (re)started from Linux.
+ */
+&remoteproc_soccp {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/soccp.mbn",
+			"qcom/kaanapali/xiaomi/myron/soccp_dtb.mbn";
+	status = "okay";
+};
+
 &pon_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 
