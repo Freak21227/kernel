@@ -99,6 +99,26 @@
 		};
 	};
 
+	/*
+	 * Battery and USB-C state from the SoCCP ("PMIC_RTR_SOCCP_APPS").
+	 * The connector is not wired to the USB controller yet: USB stays a
+	 * high-speed peripheral until role switching is brought up.
+	 */
+	pmic-glink {
+		compatible = "qcom,kaanapali-pmic-glink",
+			     "qcom,pmic-glink";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+
+			power-role = "dual";
+			data-role = "dual";
+		};
+	};
+
 	/* Panel VDDD 1.2 V, switched by TLMM 90 ("display_panel_vddd_p11u") */
 	panel_vddd_1p2: regulator-panel-vddd {
 		compatible = "regulator-fixed";
