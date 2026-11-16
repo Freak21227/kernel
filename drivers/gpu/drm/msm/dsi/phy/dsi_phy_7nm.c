@@ -99,6 +99,9 @@ struct dsi_pll_7nm {
 
 	struct pll_7nm_cached_state cached_state;
 
+	/* prepare() found the PHY powered down and left the PLL alone */
+	bool prepare_skipped;
+
 	struct dsi_pll_7nm *slave;
 };
 
@@ -491,10 +494,37 @@ static void dsi_pll_phy_dig_reset(struct dsi_pll_7nm *pll)
 	wmb(); /* Ensure that the reset is deasserted */
 }
 
+static bool dsi_pll_7nm_phy_is_enabled(struct dsi_pll_7nm *pll)
+{
+	unsigned long flags;
+	bool enabled;
+
+	/* dsi_7nm_phy_enable() sets the count to 1, _disable() back to 0 */
+	spin_lock_irqsave(&pll->pll_enable_lock, flags);
+	enabled = pll->pll_enable_cnt > 0;
+	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+
+	return enabled;
+}
+
 static int dsi_pll_7nm_vco_prepare(struct clk_hw *hw)
 {
 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
 	int rc;
+
+	/*
+	 * The PLL cannot lock while the PHY is powered down. This happens when
+	 * the clock framework prepares the VCO as the new parent of a
+	 * CLK_OPS_PARENT_ENABLE orphan (the display clock controller's byte
+	 * and pixel RCGs) right after the PHY registers its clock provider,
+	 * before the DSI host has enabled the PHY. Nothing can consume the
+	 * clock in that state, so leave the hardware alone instead of failing
+	 * the lock and unbalancing the clock framework's enable counts.
+	 */
+	if (!dsi_pll_7nm_phy_is_enabled(pll_7nm)) {
+		pll_7nm->prepare_skipped = true;
+		return 0;
+	}
 
 	dsi_pll_enable_pll_bias(pll_7nm);
 	if (pll_7nm->slave)
@@ -552,6 +582,11 @@ static void dsi_pll_disable_sub(struct dsi_pll_7nm *pll)
 static void dsi_pll_7nm_vco_unprepare(struct clk_hw *hw)
 {
 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+
+	if (pll_7nm->prepare_skipped) {
+		pll_7nm->prepare_skipped = false;
+		return;
+	}
 
 	/*
 	 * To avoid any stray glitches while abruptly powering down the PLL
