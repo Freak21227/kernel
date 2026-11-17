@@ -1018,6 +1018,7 @@ static struct bq27xxx_dm_reg bq27621_dm_regs[] = {
 #define BQ27XXX_O_SOC_SI	BIT(6) /* SoC is single register */
 #define BQ27XXX_O_HAS_CI	BIT(7) /* has Capacity Inaccurate flag */
 #define BQ27XXX_O_MUL_CHEM	BIT(8) /* multiple chemistries supported */
+#define BQ27XXX_O_AP_CALC	BIT(9) /* AveragePower is Voltage x AverageCurrent */
 
 #define BQ27XXX_DATA(ref, key, opt) {		\
 	.opts = (opt),				\
@@ -1062,7 +1063,7 @@ static struct {
 	[BQ27426]   = BQ27XXX_DATA(bq27426,   0x80008000, BQ27XXX_O_UTOT | BQ27XXX_O_CFGUP | BQ27XXX_O_RAM),
 	[BQ27441]   = BQ27XXX_DATA(bq27441,   0x80008000, BQ27XXX_O_UTOT | BQ27XXX_O_CFGUP | BQ27XXX_O_RAM),
 	[BQ27621]   = BQ27XXX_DATA(bq27621,   0x80008000, BQ27XXX_O_UTOT | BQ27XXX_O_CFGUP | BQ27XXX_O_RAM),
-	[BQ27Z561]  = BQ27XXX_DATA(bq27z561,  0         , BQ27Z561_O_BITS),
+	[BQ27Z561]  = BQ27XXX_DATA(bq27z561,  0         , BQ27Z561_O_BITS | BQ27XXX_O_AP_CALC),
 	[BQ27Z746]  = BQ27XXX_DATA(bq27z746,  0         , BQ27Z561_O_BITS),
 	[BQ28Z610]  = BQ27XXX_DATA(bq28z610,  0         , BQ27Z561_O_BITS),
 	[BQ28Z620]  = BQ27XXX_DATA(bq28z620,  0         , BQ27Z561_O_BITS),
@@ -1986,6 +1987,28 @@ static int bq27xxx_battery_pwr_avg(struct bq27xxx_device_info *di,
 				   union power_supply_propval *val)
 {
 	int power;
+
+	/*
+	 * The BQ27Z561 defines AveragePower() as Voltage() x AverageCurrent()
+	 * in signed mW. Compute it from those two: the register is not in the
+	 * 10 mW units used below, and some vendor gauge firmware (Xiaomi's)
+	 * returns an unrelated, voltage-like value at that address.
+	 */
+	if (di->opts & BQ27XXX_O_AP_CALC) {
+		int volt, curr;
+
+		volt = bq27xxx_read(di, BQ27XXX_REG_VOLT, false);
+		if (volt < 0)
+			return volt;
+
+		curr = bq27xxx_read(di, BQ27XXX_REG_AI, false);
+		if (curr < 0)
+			return curr;
+
+		/* mV x mA = uW */
+		val->intval = volt * (int)((s16)curr);
+		return 0;
+	}
 
 	power = bq27xxx_read(di, BQ27XXX_REG_AP, false);
 	if (power < 0) {
