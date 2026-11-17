@@ -217,6 +217,16 @@ config BATTERY_QCOM_BATTMGR
 	  which is used on modern Qualcomm platforms to provide battery and
 	  power supply information.
 
+config CHARGER_XIAOMI_MCA
+	tristate "Xiaomi MCA charger over PMIC GLINK"
+	depends on QCOM_PMIC_GLINK
+	select AUXILIARY_BUS
+	help
+	  Say Y here to enable the USB input power supply of Xiaomi devices
+	  whose charger firmware speaks Xiaomi's "MCA" property protocol over
+	  PMIC GLINK in place of the Qualcomm battery manager, such as the
+	  POCO F8 Ultra. The driver only reads from the firmware.
+
 config BATTERY_OPLUS_BATTMGR
 	tristate "OnePlus PMIC GLINK battery manager support"
 	depends on BATTERY_QCOM_BATTMGR
