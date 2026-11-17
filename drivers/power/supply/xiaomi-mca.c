@@ -14,15 +14,23 @@
  * Property ids are 32 bits wide; bits 31:16 select a class (0: charger and
  * battery, 1: wireless, 2: USB and PD).  Ids within a class move between
  * firmware releases, so this driver only uses the USB input class, whose ids
- * have stayed the same, and it never writes: the same id space holds ship
- * mode and shutdown.
+ * have stayed the same.  The same id space holds ship mode and shutdown, so
+ * the only property ever written is the charge current, through an
+ * allow-list, and only when asked for with the charge_current_ma parameter.
  *
  * It reports the USB input (presence from the bus voltage, bus current,
  * input current limit and the charger type detected by the firmware).  The
  * battery itself is read from its fuel gauge.
  *
+ * Without a charge current set, the firmware charges at about 1.5 A from any
+ * source.  With charge_current_ma it is raised while a source is attached
+ * and the battery is between 15 and 40 degC (500 mA outside), and set back
+ * to 1.5 A on detach and unbind.  The property reads back as 0 whatever was
+ * written, and writing 0 does not restore the firmware default but drops
+ * the current to its minimum, so the default is written explicitly.
+ *
  * Based on piano_mca.c by bluseliu50 (github.com/blu-sharky/linux-piano,
- * Xiaomi Pad 8 Pro), reduced to its read-only part.
+ * Xiaomi Pad 8 Pro).
  */
 
 #include <linux/auxiliary_bus.h>
@@ -38,6 +46,7 @@
 
 #define MCA_DATA_LEN		256
 #define MCA_OP_READ		1
+#define MCA_OP_WRITE		2
 #define MCA_TIMEOUT_MS		1000
 #define MCA_POLL_MS		3000
 
@@ -47,7 +56,25 @@
 #define MCA_PROP_REAL_TYPE	0x2000c	/* enum mca_real_type */
 
 /* Charger class; stable as well */
+#define MCA_PROP_FCC		0x2005	/* charge current, mA */
 #define MCA_PROP_ICL		0x2008	/* input current limit, mA */
+
+/* Charge current: the stock buck strategy uses 3000 mA for PD sources */
+#define MCA_FCC_MIN_MA		500
+#define MCA_FCC_MAX_MA		3000
+#define MCA_FCC_SAFE_MA		500	/* outside the temperature window */
+#define MCA_FCC_DEFAULT_MA	1500	/* what the firmware charges at untouched */
+#define MCA_FCC_TEMP_MIN	150	/* deci-degC */
+#define MCA_FCC_TEMP_MAX	400
+
+static unsigned int charge_current_ma;
+module_param(charge_current_ma, uint, 0644);
+MODULE_PARM_DESC(charge_current_ma,
+		 "Charge current with a source attached, mA (500-3000; 0: leave it to the firmware)");
+
+static char *battery = "bq27z561-0";
+module_param(battery, charp, 0444);
+MODULE_PARM_DESC(battery, "Power supply that reports the battery temperature");
 
 /* VBUS above this means a source is attached (USB default is 5 V) */
 #define MCA_VBUS_ONLINE_UV	4000000
@@ -131,6 +158,9 @@ struct xiaomi_mca {
 	int icl_ma;
 	u32 real_type;
 
+	u32 fcc_set;		/* last value written, 0 if none */
+	struct power_supply *bat;
+
 	struct dentry *dbg;
 	u32 dbg_prop;
 	int dbg_ret;
@@ -172,22 +202,31 @@ static void xiaomi_mca_pdr_notify(void *priv, int state)
 	struct xiaomi_mca *mca = priv;
 
 	mca->service_up = state == SERVREG_SERVICE_STATE_UP;
+	/* A restarted firmware is back on its own charge current */
+	if (!mca->service_up)
+		mca->fcc_set = 0;
 	mod_delayed_work(system_dfl_wq, &mca->poll, 0);
 }
 
-/* Read a property; up to MCA_DATA_LEN bytes of the reply are copied to @buf */
-static int xiaomi_mca_read(struct xiaomi_mca *mca, u32 prop, void *buf, size_t len)
+/*
+ * One request/response exchange.  A read copies up to MCA_DATA_LEN bytes of
+ * the reply to @buf; a write sends @len bytes of @buf.
+ */
+static int xiaomi_mca_xfer(struct xiaomi_mca *mca, u32 opcode, u32 prop,
+			   void *buf, size_t len)
 {
 	struct mca_req req = {
 		.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
 		.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
-		.opcode = cpu_to_le32(MCA_OP_READ),
+		.opcode = cpu_to_le32(opcode),
 		.property = cpu_to_le32(prop),
 	};
 	int ret;
 
 	if (len > MCA_DATA_LEN)
 		return -EINVAL;
+	if (opcode == MCA_OP_WRITE)
+		memcpy(req.data, buf, len);
 
 	guard(mutex)(&mca->lock);
 
@@ -209,8 +248,36 @@ static int xiaomi_mca_read(struct xiaomi_mca *mca, u32 prop, void *buf, size_t l
 	if (mca->retcode)
 		return -EIO;
 
-	memcpy(buf, mca->data, len);
+	if (opcode == MCA_OP_READ)
+		memcpy(buf, mca->data, len);
 	return 0;
+}
+
+/* Read a property; up to MCA_DATA_LEN bytes of the reply are copied to @buf */
+static int xiaomi_mca_read(struct xiaomi_mca *mca, u32 prop, void *buf, size_t len)
+{
+	return xiaomi_mca_xfer(mca, MCA_OP_READ, prop, buf, len);
+}
+
+/*
+ * The only write path. Anything but the charge current within its range is
+ * refused.
+ */
+static int xiaomi_mca_write_u32(struct xiaomi_mca *mca, u32 prop, u32 val)
+{
+	__le32 raw = cpu_to_le32(val);
+
+	switch (prop) {
+	case MCA_PROP_FCC:
+		if (val >= MCA_FCC_MIN_MA && val <= MCA_FCC_MAX_MA)
+			break;
+		fallthrough;
+	default:
+		dev_warn(mca->dev, "refusing to write %u to %#x\n", val, prop);
+		return -EPERM;
+	}
+
+	return xiaomi_mca_xfer(mca, MCA_OP_WRITE, prop, &raw, sizeof(raw));
 }
 
 static int xiaomi_mca_read_u32(struct xiaomi_mca *mca, u32 prop, u32 *val)
@@ -223,6 +290,63 @@ static int xiaomi_mca_read_u32(struct xiaomi_mca *mca, u32 prop, u32 *val)
 		*val = le32_to_cpu(raw);
 
 	return ret;
+}
+
+static void xiaomi_mca_restore_fcc(struct xiaomi_mca *mca)
+{
+	if (!mca->fcc_set)
+		return;
+
+	if (!xiaomi_mca_write_u32(mca, MCA_PROP_FCC, MCA_FCC_DEFAULT_MA)) {
+		dev_info(mca->dev, "charge current back to %u mA\n",
+			 MCA_FCC_DEFAULT_MA);
+		mca->fcc_set = 0;
+	}
+}
+
+/* Battery temperature in deci-degC from the fuel gauge, or -ENODEV */
+static int xiaomi_mca_battery_temp(struct xiaomi_mca *mca, int *temp)
+{
+	union power_supply_propval val;
+	int ret;
+
+	if (!mca->bat) {
+		mca->bat = power_supply_get_by_name(battery);
+		if (!mca->bat)
+			return -ENODEV;
+	}
+
+	ret = power_supply_get_property(mca->bat, POWER_SUPPLY_PROP_TEMP, &val);
+	if (ret)
+		return ret;
+
+	*temp = val.intval;
+	return 0;
+}
+
+static void xiaomi_mca_apply_fcc(struct xiaomi_mca *mca)
+{
+	unsigned int want = READ_ONCE(charge_current_ma);
+	u32 target;
+	int temp;
+
+	if (!want) {
+		xiaomi_mca_restore_fcc(mca);
+		return;
+	}
+
+	target = clamp(want, MCA_FCC_MIN_MA, MCA_FCC_MAX_MA);
+	if (xiaomi_mca_battery_temp(mca, &temp) ||
+	    temp < MCA_FCC_TEMP_MIN || temp > MCA_FCC_TEMP_MAX)
+		target = MCA_FCC_SAFE_MA;
+
+	if (target == mca->fcc_set)
+		return;
+
+	if (!xiaomi_mca_write_u32(mca, MCA_PROP_FCC, target)) {
+		dev_info(mca->dev, "charge current set to %u mA\n", target);
+		mca->fcc_set = target;
+	}
 }
 
 /* pmic_glink calls back under its client spinlock: requests go from a work */
@@ -252,6 +376,11 @@ static void xiaomi_mca_poll(struct work_struct *work)
 	mca->ibus_ua = online ? ibus : 0;
 	mca->icl_ma = online ? icl : 0;
 	mca->real_type = online ? real_type : MCA_TYPE_UNKNOWN;
+
+	if (online)
+		xiaomi_mca_apply_fcc(mca);
+	else
+		xiaomi_mca_restore_fcc(mca);
 
 	if (changed)
 		power_supply_changed(mca->usb);
@@ -416,6 +545,12 @@ static void xiaomi_mca_stop(void *data)
 
 	/* the glink callbacks may still queue it until the client is freed */
 	disable_delayed_work_sync(&mca->poll);
+
+	if (mca->service_up)
+		xiaomi_mca_restore_fcc(mca);
+
+	if (mca->bat)
+		power_supply_put(mca->bat);
 }
 
 static int xiaomi_mca_probe(struct auxiliary_device *adev,
