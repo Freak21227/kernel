@@ -177,6 +177,7 @@ struct haptics_play_req {
  * @play_queue:   The list of pending start/stop requests
  * @active_effect_id: index into @effects[] currently under play
  * @active_mode:  mode of the effect currently armed in hardware
+ * @duration_armed: @play_work is pending to end the active effect
  * @fifo_empty_irq: IRQ number for the FIFO-empty interrupt
  * @pm_ref_held:  true while a pm_runtime_get is held
  * @irq_enabled:  true if fifo_empty_irq is enabled
@@ -206,6 +207,7 @@ struct qcom_haptics {
 
 	int active_effect_id;
 	enum qcom_haptics_mode active_mode;
+	bool duration_armed;
 
 	int fifo_empty_irq;
 	bool pm_ref_held;
@@ -709,9 +711,18 @@ static void haptics_play_work(struct work_struct *work)
 
 	guard(mutex)(&h->play_lock);
 
-	/* No valid request available */
-	if (req == NULL)
+	/*
+	 * No request queued: if the work was re-armed for the end of the
+	 * active effect, its duration is over, so stop it.
+	 */
+	if (req == NULL) {
+		if (h->duration_armed && h->active_effect_id != -1)
+			haptics_stop_locked(h, false);
+		h->duration_armed = false;
 		return;
+	}
+
+	h->duration_armed = false;
 
 	if (req->play) {
 		ret = haptics_start_locked(h, req->effect_id);
@@ -726,6 +737,7 @@ static void haptics_play_work(struct work_struct *work)
 			if (length_us) {
 				schedule_delayed_work(&h->play_work,
 						      usecs_to_jiffies(length_us));
+				h->duration_armed = true;
 				rearmed = true;
 			}
 		}
