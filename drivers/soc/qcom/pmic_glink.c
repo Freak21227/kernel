@@ -22,7 +22,13 @@ enum {
 	PMIC_GLINK_CLIENT_ALTMODE,
 	PMIC_GLINK_CLIENT_UCSI,
 	OPLUS_PMIC_GLINK_CLIENT_BATT,
+	XIAOMI_PMIC_GLINK_CLIENT_MCA,
 };
+
+/* Clients that own the power-supply aux device */
+#define PMIC_GLINK_PS_CLIENTS	(BIT(PMIC_GLINK_CLIENT_BATT) | \
+				 BIT(OPLUS_PMIC_GLINK_CLIENT_BATT) | \
+				 BIT(XIAOMI_PMIC_GLINK_CLIENT_MCA))
 
 struct pmic_glink_data {
 	unsigned long	client_mask;
@@ -349,6 +355,12 @@ static int pmic_glink_probe(struct platform_device *pdev)
 			goto out_release_altmode_aux;
 	}
 
+	else if (pg->data->client_mask & BIT(XIAOMI_PMIC_GLINK_CLIENT_MCA)) {
+		ret = pmic_glink_add_aux_device(pg, &pg->ps_aux, "xiaomi-mca");
+		if (ret)
+			goto out_release_altmode_aux;
+	}
+
 	if (pg->data->charger_pdr_service_name && pg->data->charger_pdr_service_path) {
 		service = pdr_add_lookup(pg->pdr, pg->data->charger_pdr_service_name,
 					 pg->data->charger_pdr_service_path);
@@ -366,7 +378,7 @@ static int pmic_glink_probe(struct platform_device *pdev)
 	return 0;
 
 out_release_aux_devices:
-	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_BATT) || pg->data->client_mask & BIT(OPLUS_PMIC_GLINK_CLIENT_BATT))
+	if (pg->data->client_mask & PMIC_GLINK_PS_CLIENTS)
 		pmic_glink_del_aux_device(pg, &pg->ps_aux);
 out_release_altmode_aux:
 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_ALTMODE))
@@ -386,7 +398,7 @@ static void pmic_glink_remove(struct platform_device *pdev)
 
 	pdr_handle_release(pg->pdr);
 
-	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_BATT) || pg->data->client_mask & BIT(OPLUS_PMIC_GLINK_CLIENT_BATT))
+	if (pg->data->client_mask & PMIC_GLINK_PS_CLIENTS)
 		pmic_glink_del_aux_device(pg, &pg->ps_aux);
 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_ALTMODE))
 		pmic_glink_del_aux_device(pg, &pg->altmode_aux);
@@ -425,6 +437,13 @@ static const struct pmic_glink_data oplus_pmic_glink_soccp_data = {
 		       BIT(PMIC_GLINK_CLIENT_UCSI),
 };
 
+/* Xiaomi firmware: no battmgr service, its own "MCA" protocol on the same owner */
+static const struct pmic_glink_data xiaomi_pmic_glink_soccp_data = {
+	.client_mask = BIT(XIAOMI_PMIC_GLINK_CLIENT_MCA) |
+		       BIT(PMIC_GLINK_CLIENT_ALTMODE) |
+		       BIT(PMIC_GLINK_CLIENT_UCSI),
+};
+
 static const struct of_device_id pmic_glink_of_match[] = {
 	{ .compatible = "qcom,glymur-pmic-glink", .data = &pmic_glink_soccp_data },
 	{ .compatible = "qcom,kaanapali-pmic-glink", .data = &pmic_glink_soccp_data },
@@ -432,6 +451,7 @@ static const struct of_device_id pmic_glink_of_match[] = {
 	{ .compatible = "oplus,kaanapali-pmic-glink", .data = &oplus_pmic_glink_soccp_data },
 	{ .compatible = "oplus,sm8750-pmic-glink", .data = &oplus_pmic_glink_soccp_data },
 	{ .compatible = "oplus,pmic-glink", .data = &oplus_pmic_glink_adsp_data },
+	{ .compatible = "xiaomi,kaanapali-pmic-glink", .data = &xiaomi_pmic_glink_soccp_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, pmic_glink_of_match);
