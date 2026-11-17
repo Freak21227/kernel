@@ -123,7 +123,7 @@ struct pmic_glink_altmode_port {
 	u8 mux_ctrl;
 };
 
-#define work_to_altmode(w) container_of((w), struct pmic_glink_altmode, enable_work)
+#define work_to_altmode(w) container_of(to_delayed_work(w), struct pmic_glink_altmode, enable_work)
 
 struct pmic_glink_altmode {
 	struct device *dev;
@@ -136,7 +136,8 @@ struct pmic_glink_altmode {
 	struct completion pan_ack;
 	struct pmic_glink_client *client;
 
-	struct work_struct enable_work;
+	struct delayed_work enable_work;
+	unsigned int enable_tries;
 
 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
 };
@@ -543,22 +544,49 @@ static void pmic_glink_altmode_put_switch(void *data)
 	typec_switch_put(data);
 }
 
+/*
+ * Without a PDR service (SoCCP based firmware) the channel coming up is
+ * taken as the service being up, which can be a little early for the
+ * USB-C side of the firmware. Retry an unanswered request a few times.
+ */
+#define PMIC_GLINK_ALTMODE_ENABLE_TRIES		5
+#define PMIC_GLINK_ALTMODE_ENABLE_RETRY_MS	2000
+
 static void pmic_glink_altmode_enable_worker(struct work_struct *work)
 {
 	struct pmic_glink_altmode *altmode = work_to_altmode(work);
 	int ret;
 
 	ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_EN, 0);
-	if (ret)
-		dev_err(altmode->dev, "failed to request altmode notifications: %d\n", ret);
+	if (!ret)
+		return;
+
+	if (ret == -ETIMEDOUT &&
+	    ++altmode->enable_tries < PMIC_GLINK_ALTMODE_ENABLE_TRIES) {
+		dev_dbg(altmode->dev, "altmode notification request timed out, retrying\n");
+		schedule_delayed_work(&altmode->enable_work,
+				      msecs_to_jiffies(PMIC_GLINK_ALTMODE_ENABLE_RETRY_MS));
+		return;
+	}
+
+	dev_err(altmode->dev, "failed to request altmode notifications: %d\n", ret);
 }
 
 static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 {
 	struct pmic_glink_altmode *altmode = priv;
 
-	if (state == SERVREG_SERVICE_STATE_UP)
-		schedule_work(&altmode->enable_work);
+	if (state == SERVREG_SERVICE_STATE_UP) {
+		altmode->enable_tries = 0;
+		mod_delayed_work(system_percpu_wq, &altmode->enable_work, 0);
+	}
+}
+
+static void pmic_glink_altmode_disable_enable_work(void *data)
+{
+	struct pmic_glink_altmode *altmode = data;
+
+	disable_delayed_work_sync(&altmode->enable_work);
 }
 
 static const struct of_device_id pmic_glink_altmode_of_quirks[] = {
@@ -589,7 +617,7 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 	else
 		altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
 
-	INIT_WORK(&altmode->enable_work, pmic_glink_altmode_enable_worker);
+	INIT_DELAYED_WORK(&altmode->enable_work, pmic_glink_altmode_enable_worker);
 	init_completion(&altmode->pan_ack);
 	mutex_init(&altmode->lock);
 
@@ -694,6 +722,12 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 						       altmode);
 	if (IS_ERR(altmode->client))
 		return PTR_ERR(altmode->client);
+
+	/* Released before the client, which can still queue the work */
+	ret = devm_add_action_or_reset(dev, pmic_glink_altmode_disable_enable_work,
+				       altmode);
+	if (ret)
+		return ret;
 
 	pmic_glink_client_register(altmode->client);
 
