@@ -73,7 +73,8 @@ struct pmic_glink_ucsi {
 	struct mutex lock;	/* protects concurrent access to PMIC Glink interface */
 
 	struct work_struct notify_work;
-	struct work_struct register_work;
+	struct delayed_work register_work;
+	unsigned int register_tries;
 	spinlock_t state_lock;
 	bool ucsi_registered;
 	bool pd_running;
@@ -310,19 +311,43 @@ static void pmic_glink_ucsi_notify(struct work_struct *work)
 	ucsi_notify_common(ucsi->ucsi, cci);
 }
 
+/*
+ * Without a PDR service (SoCCP based firmware) the channel coming up is
+ * taken as the service being up, which can be a little early for the UCSI
+ * side of the firmware. Retry a failed registration a few times.
+ */
+#define PMIC_GLINK_UCSI_REGISTER_TRIES		5
+#define PMIC_GLINK_UCSI_REGISTER_RETRY_MS	2000
+
 static void pmic_glink_ucsi_register(struct work_struct *work)
 {
-	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, register_work);
+	struct pmic_glink_ucsi *ucsi = container_of(to_delayed_work(work),
+						    struct pmic_glink_ucsi,
+						    register_work);
 	unsigned long flags;
 	bool pd_running;
+	int ret;
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	pd_running = ucsi->pd_running;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
 	if (!ucsi->ucsi_registered && pd_running) {
-		ucsi_register(ucsi->ucsi);
-		ucsi->ucsi_registered = true;
+		ret = ucsi_register(ucsi->ucsi);
+		if (!ret) {
+			ucsi->ucsi_registered = true;
+			return;
+		}
+
+		/* A failed version read leaves the version at zero */
+		ucsi->ucsi->version = 0;
+		if (++ucsi->register_tries < PMIC_GLINK_UCSI_REGISTER_TRIES) {
+			dev_dbg(ucsi->dev, "UCSI registration failed (%d), retrying\n", ret);
+			mod_delayed_work(system_percpu_wq, &ucsi->register_work,
+					 msecs_to_jiffies(PMIC_GLINK_UCSI_REGISTER_RETRY_MS));
+		} else {
+			dev_err(ucsi->dev, "failed to register UCSI: %d\n", ret);
+		}
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
 		ucsi->ucsi_registered = false;
@@ -354,8 +379,9 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
+	ucsi->register_tries = 0;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
-	schedule_work(&ucsi->register_work);
+	mod_delayed_work(system_percpu_wq, &ucsi->register_work, 0);
 }
 
 static void pmic_glink_ucsi_destroy(void *data)
@@ -364,7 +390,7 @@ static void pmic_glink_ucsi_destroy(void *data)
 
 	/* Drain the work items before ucsi_destroy() frees the ucsi instance */
 	cancel_work_sync(&ucsi->notify_work);
-	cancel_work_sync(&ucsi->register_work);
+	cancel_delayed_work_sync(&ucsi->register_work);
 
 	/* Protect to make sure we're not in a middle of a transaction from a glink callback */
 	mutex_lock(&ucsi->lock);
@@ -411,7 +437,7 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	dev_set_drvdata(dev, ucsi);
 
 	INIT_WORK(&ucsi->notify_work, pmic_glink_ucsi_notify);
-	INIT_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
+	INIT_DELAYED_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
 	init_completion(&ucsi->read_ack);
 	init_completion(&ucsi->write_ack);
 	spin_lock_init(&ucsi->state_lock);
@@ -478,7 +504,7 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 
 	/* Callbacks can queue work until devres releases the client */
 	disable_work_sync(&ucsi->notify_work);
-	disable_work_sync(&ucsi->register_work);
+	disable_delayed_work_sync(&ucsi->register_work);
 
 	/* register_work may have unregistered the instance already */
 	if (ucsi->ucsi_registered) {
