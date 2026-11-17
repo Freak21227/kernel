@@ -100,12 +100,15 @@
 	};
 
 	/*
-	 * Battery and USB-C state from the SoCCP ("PMIC_RTR_SOCCP_APPS").
-	 * The connector is not wired to the USB controller yet: USB stays a
-	 * high-speed peripheral until role switching is brought up.
+	 * Charger and USB-C state from the SoCCP ("PMIC_RTR_SOCCP_APPS"). The
+	 * Xiaomi firmware has no battery manager service but its own "MCA"
+	 * property protocol. The connector is not wired to the USB controller
+	 * yet: USB stays a high-speed peripheral until role switching is
+	 * brought up.
 	 */
 	pmic-glink {
-		compatible = "qcom,kaanapali-pmic-glink",
+		compatible = "xiaomi,kaanapali-pmic-glink",
+			     "qcom,kaanapali-pmic-glink",
 			     "qcom,pmic-glink";
 		#address-cells = <1>;
 		#size-cells = <0>;
