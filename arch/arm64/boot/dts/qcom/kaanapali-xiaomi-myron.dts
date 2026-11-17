@@ -1070,6 +1070,20 @@
 };
 
 /*
+ * Battery fuel gauge. The stock FDT also lists an SC8585 charge pump (0x6e)
+ * and an HL7603 boost (0x77) on this bus; they are left alone, the SoCCP
+ * charges through its own buck charger.
+ */
+&i2c5 {
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "ti,bq27z561";
+		reg = <0x55>;
+	};
+};
+
+/*
  * pm8010_n (SID 0xd) is listed by the stock FDT (a multi-SKU superset) but
  * the RPMh command DB of this device has no L*N_E1 resources, i.e. the PMIC
  * is not fitted. Its regulators are left out above; keep the SPMI node off.
