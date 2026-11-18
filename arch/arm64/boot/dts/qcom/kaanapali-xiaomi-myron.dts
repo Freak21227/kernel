@@ -932,26 +932,10 @@
 };
 
 /*
- * Bring-up: the QoS registers of these NoCs sit in power islands that are
- * still off when Linux starts from UEFI (LPASS before the ADSP is up, NSP
- * before compute power sequencing). Touching them in
- * qcom_icc_rpmh_configure_qos() ends in a synchronous external abort, so
- * keep the providers (and their consumers) off until those blocks are
- * brought up. mmss_noc stays on: it carries MDP -> DDR, and MMCX is already
- * up because UEFI leaves the display running.
+ * The LPASS codec macros stay off until the sound card is described. (The
+ * LPASS NoCs are on: none of their nodes has QoS registers, so their probe
+ * does not touch the LPASS power island before the ADSP is up.)
  */
-&lpass_ag_noc {
-	status = "disabled";
-};
-
-&lpass_lpiaon_noc {
-	status = "disabled";
-};
-
-&lpass_lpicx_noc {
-	status = "disabled";
-};
-
 &lpass_rxmacro {
 	status = "disabled";
 };
@@ -1020,6 +1004,12 @@
 	status = "okay";
 };
 
+/*
+ * Bring-up: the QoS registers of the NSP NoC sit in a power island that is
+ * still off when Linux starts from UEFI, before compute power sequencing;
+ * touching them in qcom_icc_rpmh_configure_qos() ends in a synchronous
+ * external abort. Keep it off until the CDSP is brought up.
+ */
 &nsp_noc {
 	status = "disabled";
 };
@@ -1230,6 +1220,13 @@
 
 &ipa {
 	firmware-name = "qcom/kaanapali/xiaomi/myron/ipa_fws.mbn";
+
+	status = "okay";
+};
+
+&remoteproc_adsp {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/adsp.mbn",
+			"qcom/kaanapali/xiaomi/myron/adsp_dtb.mbn";
 
 	status = "okay";
 };
