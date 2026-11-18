@@ -880,7 +880,36 @@ static int haptics_upload_effect(struct input_dev *dev,
 		priv->mode = HAPTICS_DIRECT_PLAY;
 		return 0;
 
+	case FF_RUMBLE:
+		/*
+		 * A single LRA: play the stronger of the two motors as a
+		 * DIRECT_PLAY effect, as userspace such as feedbackd uses
+		 * FF_RUMBLE for plain vibrations.
+		 */
+		haptics_clear_effect(h, priv);
+		level = max(effect->u.rumble.strong_magnitude,
+			    effect->u.rumble.weak_magnitude);
+		priv->amplitude = (u8)mult_frac(level, 255, 0xFFFF);
+		priv->length_us = effect->replay.length * USEC_PER_MSEC;
+		priv->mode = HAPTICS_DIRECT_PLAY;
+		return 0;
+
 	case FF_PERIODIC:
+		/*
+		 * DIRECT_PLAY already drives a sine at the LRA resonance, so
+		 * a sine effect plays at its magnitude; its period is not
+		 * used, the LRA is not driven off resonance.
+		 */
+		if (effect->u.periodic.waveform == FF_SINE) {
+			haptics_clear_effect(h, priv);
+			level = effect->u.periodic.magnitude <= 0 ?
+				0 : effect->u.periodic.magnitude;
+			priv->amplitude = (u8)mult_frac(level, 255, 0x7FFF);
+			priv->length_us = effect->replay.length * USEC_PER_MSEC;
+			priv->mode = HAPTICS_DIRECT_PLAY;
+			return 0;
+		}
+
 		if (effect->u.periodic.waveform != FF_CUSTOM)
 			return -EINVAL;
 		/*
@@ -1073,7 +1102,9 @@ static int qcom_haptics_probe(struct platform_device *pdev)
 	h->input = input;
 
 	input_set_capability(input, EV_FF, FF_CONSTANT);
+	input_set_capability(input, EV_FF, FF_RUMBLE);
 	input_set_capability(input, EV_FF, FF_PERIODIC);
+	input_set_capability(input, EV_FF, FF_SINE);
 	input_set_capability(input, EV_FF, FF_CUSTOM);
 	input_set_capability(input, EV_FF, FF_GAIN);
 
