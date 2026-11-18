@@ -94,6 +94,16 @@ properties:
     maximum: 10000000
     multipleOf: 50000
 
+  qcom,short-effect-vmax-microvolt:
+    description:
+      Peak driving voltage for DIRECT_PLAY effects of at most 100 ms, such as
+      key clicks. A short effect at the steady qcom,vmax-microvolt barely
+      moves the LRA before it ends; vendor firmware overdrives such short
+      waveforms. Not lower than qcom,vmax-microvolt.
+    minimum: 50000
+    maximum: 10000000
+    multipleOf: 50000
+
   qcom,lra-period-us:
     description:
       LRA actuator initial resonance period in microseconds
