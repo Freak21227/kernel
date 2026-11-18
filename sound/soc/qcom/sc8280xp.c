@@ -298,6 +298,9 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
+	struct qcom_snd_tdm_slot_cfg cpu_cfg, codec_cfg;
+	unsigned int slot_mask;
+
 	rate->min = rate->max = 48000;
 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 	channels->min = 2;
@@ -308,6 +311,19 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	case TX_CODEC_DMA_TX_2:
 	case TX_CODEC_DMA_TX_3:
 		channels->min = 1;
+		break;
+	case PRIMARY_TDM_RX_0 ... QUINARY_TDM_TX_7:
+	case AIF_TDM_RX_0 ... AIF_TDM_TX_12:
+		/* A TDM backend carries a channel per active slot, at the slot width */
+		if (qcom_snd_get_dai_tdm_slots(rtd, &cpu_cfg, &codec_cfg) || !cpu_cfg.slots)
+			break;
+		slot_mask = (cpu_dai->id & 0x1) ? cpu_cfg.tx_mask : cpu_cfg.rx_mask;
+		if (slot_mask)
+			channels->min = channels->max = hweight32(slot_mask);
+		if (cpu_cfg.slot_width == 32) {
+			snd_mask_none(fmt);
+			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
+		}
 		break;
 	default:
 		break;
