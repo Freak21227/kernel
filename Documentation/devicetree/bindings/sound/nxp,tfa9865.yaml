@@ -33,6 +33,13 @@ properties:
   vddd-supply:
     description: Digital supply (1.8 V)
 
+  firmware-name:
+    maxItems: 1
+    description:
+      Vendor tuning container (tfa98xx.cnt) holding the board settings and
+      the profiles of the amplifiers. The entry of the amplifier is found
+      by its I2C address.
+
   '#sound-dai-cells':
     const: 0
 
