@@ -12,12 +12,14 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/unaligned.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 
@@ -62,15 +64,47 @@
 #define TFA9865_MANSTATE_POWERDOWN	0
 #define TFA9865_MANSTATE_WAIT_SRC	1
 
+/* A register write of the vendor tuning container */
+struct tfa9865_item {
+	u8 reg;
+	u16 mask;
+	u16 val;
+};
+
+struct tfa9865_profile {
+	const char *name;
+	/* written when the profile is selected */
+	struct tfa9865_item *enter;
+	unsigned int num_enter;
+	/* the "default" section, written when another profile is selected */
+	struct tfa9865_item *leave;
+	unsigned int num_leave;
+	/* the profile runs the boost converter */
+	bool boost;
+	/* the profile keeps the amplifier powered down */
+	bool standby;
+};
+
 struct tfa9865 {
 	struct regmap *regmap;
 	struct gpio_desc *reset_gpiod;
-	/* Protects powered and unmuted */
+	/* Protects powered, unmuted, boost, standby and profile */
 	struct mutex lock;
 	bool powered;
 	bool unmuted;
 	/* TDM slot of the amplifier input, -1 for the I2S slots set at reset */
 	int tdm_slot;
+
+	/* Board settings and profiles of the vendor tuning container */
+	struct tfa9865_item *dev_items;
+	unsigned int num_dev_items;
+	struct tfa9865_profile *profiles;
+	const char **profile_names;
+	unsigned int num_profiles;
+	unsigned int profile;
+	bool boost;
+	bool boost_on;
+	bool standby;
 };
 
 /*
@@ -79,7 +113,7 @@ struct tfa9865 {
  */
 static int tfa9865_update_ampe(struct tfa9865 *tfa9865)
 {
-	bool on = tfa9865->powered && tfa9865->unmuted;
+	bool on = tfa9865->powered && tfa9865->unmuted && !tfa9865->standby;
 
 	return regmap_update_bits(tfa9865->regmap, TFA9865_SYS_CTRL0,
 				  BIT(TFA9865_SYS_CTRL0_AMPE),
@@ -96,6 +130,28 @@ static int tfa9865_ampe_event(struct snd_soc_dapm_widget *w,
 	tfa9865->powered = SND_SOC_DAPM_EVENT_ON(event);
 
 	return tfa9865_update_ampe(tfa9865);
+}
+
+/* The boost converter runs while the output is powered, if the profile wants it */
+static int tfa9865_update_dca(struct tfa9865 *tfa9865)
+{
+	bool on = tfa9865->boost_on && tfa9865->boost && !tfa9865->standby;
+
+	return regmap_update_bits(tfa9865->regmap, TFA9865_SYS_CTRL0,
+				  BIT(TFA9865_SYS_CTRL0_DCA),
+				  on ? BIT(TFA9865_SYS_CTRL0_DCA) : 0);
+}
+
+static int tfa9865_boost_event(struct snd_soc_dapm_widget *w,
+			       struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa9865->lock);
+	tfa9865->boost_on = SND_SOC_DAPM_EVENT_ON(event);
+
+	return tfa9865_update_dca(tfa9865);
 }
 
 static bool tfa9865_volatile_reg(struct device *dev, unsigned int reg)
@@ -133,7 +189,8 @@ static const struct snd_kcontrol_new tfa9865_controls[] = {
 static const struct snd_soc_dapm_widget tfa9865_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("OUT"),
 	SND_SOC_DAPM_SUPPLY("POWER", TFA9865_SYS_CTRL0, TFA9865_SYS_CTRL0_PWDN, 1, NULL, 0),
-	SND_SOC_DAPM_SUPPLY("BOOST", TFA9865_SYS_CTRL0, TFA9865_SYS_CTRL0_DCA, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("BOOST", SND_SOC_NOPM, 0, 0, tfa9865_boost_event,
+			    SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_OUT_DRV_E("AMPE", SND_SOC_NOPM, 0, 0, NULL, 0, tfa9865_ampe_event,
 			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
 	SND_SOC_DAPM_SWITCH("Amp", SND_SOC_NOPM, 0, 0, &amp_switch),
@@ -153,7 +210,136 @@ static const struct snd_soc_dapm_route tfa9865_dapm_routes[] = {
 	{"Amp Input", "Right", "AIFINR"},
 };
 
+/* Key 1 and key 2 give access to the protected registers */
+static int tfa9865_unlock_keys(struct regmap *regmap)
+{
+	unsigned int seed;
+	int ret;
+
+	regmap_write(regmap, TFA9865_HIDE_UNHIDE_KEY, 0x5a6b);
+	ret = regmap_read(regmap, TFA9865_KEY1_SEED, &seed);
+	if (ret)
+		return ret;
+	regmap_write(regmap, TFA9865_KEY1, seed ^ 0x005a);
+
+	return regmap_write(regmap, TFA9865_KEY2, 0x005a);
+}
+
+static void tfa9865_lock_keys(struct regmap *regmap)
+{
+	regmap_write(regmap, TFA9865_KEY2, 0);
+	regmap_write(regmap, TFA9865_KEY1, 0);
+	regmap_write(regmap, TFA9865_HIDE_UNHIDE_KEY, 0);
+}
+
+static int tfa9865_write_items(struct regmap *regmap, const struct tfa9865_item *items,
+			       unsigned int num)
+{
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < num; i++) {
+		ret = regmap_update_bits(regmap, items[i].reg, items[i].mask, items[i].val);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+/* Leave the current profile (its default section) and enter a new one */
+static int tfa9865_set_profile(struct tfa9865 *tfa9865, unsigned int profile, bool leave)
+{
+	const struct tfa9865_profile *old = &tfa9865->profiles[tfa9865->profile];
+	const struct tfa9865_profile *new = &tfa9865->profiles[profile];
+	struct regmap *regmap = tfa9865->regmap;
+	int ret;
+
+	ret = tfa9865_unlock_keys(regmap);
+	if (ret)
+		return ret;
+
+	if (leave)
+		ret = tfa9865_write_items(regmap, old->leave, old->num_leave);
+	if (!ret)
+		ret = tfa9865_write_items(regmap, new->enter, new->num_enter);
+
+	tfa9865_lock_keys(regmap);
+	if (ret)
+		return ret;
+
+	tfa9865->profile = profile;
+	tfa9865->boost = new->boost;
+	tfa9865->standby = new->standby;
+
+	ret = tfa9865_update_ampe(tfa9865);
+	if (ret)
+		return ret;
+
+	return tfa9865_update_dca(tfa9865);
+}
+
+static int tfa9865_profile_info(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_info *uinfo)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	return snd_ctl_enum_info(uinfo, 1, tfa9865->num_profiles, tfa9865->profile_names);
+}
+
+static int tfa9865_profile_get(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa9865->lock);
+	ucontrol->value.enumerated.item[0] = tfa9865->profile;
+
+	return 0;
+}
+
+static int tfa9865_profile_put(struct snd_kcontrol *kcontrol,
+			       struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+	unsigned int profile = ucontrol->value.enumerated.item[0];
+	int ret;
+
+	if (profile >= tfa9865->num_profiles)
+		return -EINVAL;
+
+	guard(mutex)(&tfa9865->lock);
+	if (profile == tfa9865->profile)
+		return 0;
+
+	ret = tfa9865_set_profile(tfa9865, profile, true);
+
+	return ret ? ret : 1;
+}
+
+static const struct snd_kcontrol_new tfa9865_profile_control = {
+	.iface	= SNDRV_CTL_ELEM_IFACE_MIXER,
+	.name	= "Profile",
+	.info	= tfa9865_profile_info,
+	.get	= tfa9865_profile_get,
+	.put	= tfa9865_profile_put,
+};
+
+static int tfa9865_component_probe(struct snd_soc_component *component)
+{
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+
+	if (!tfa9865->num_profiles)
+		return 0;
+
+	return snd_soc_add_component_controls(component, &tfa9865_profile_control, 1);
+}
+
 static const struct snd_soc_component_driver tfa9865_component = {
+	.probe			= tfa9865_component_probe,
 	.controls		= tfa9865_controls,
 	.num_controls		= ARRAY_SIZE(tfa9865_controls),
 	.dapm_widgets		= tfa9865_dapm_widgets,
@@ -342,7 +528,6 @@ static const struct reg_sequence tfa9865_b0_init[] = {
 static int tfa9865_init(struct tfa9865 *tfa9865)
 {
 	struct regmap *regmap = tfa9865->regmap;
-	unsigned int seed;
 	int ret;
 
 	/*
@@ -362,20 +547,17 @@ static int tfa9865_init(struct tfa9865 *tfa9865)
 	if (ret)
 		return ret;
 
-	/* Unlock key 1 and key 2 */
-	regmap_write(regmap, TFA9865_HIDE_UNHIDE_KEY, 0x5a6b);
-	ret = regmap_read(regmap, TFA9865_KEY1_SEED, &seed);
+	ret = tfa9865_unlock_keys(regmap);
 	if (ret)
 		return ret;
-	regmap_write(regmap, TFA9865_KEY1, seed ^ 0x005a);
-	regmap_write(regmap, TFA9865_KEY2, 0x005a);
 
 	ret = regmap_multi_reg_write(regmap, tfa9865_b0_init, ARRAY_SIZE(tfa9865_b0_init));
 
-	/* Lock the keys again */
-	regmap_write(regmap, TFA9865_KEY2, 0);
-	regmap_write(regmap, TFA9865_KEY1, 0);
-	regmap_write(regmap, TFA9865_HIDE_UNHIDE_KEY, 0);
+	/* The board settings of the vendor container go on top */
+	if (!ret)
+		ret = tfa9865_write_items(regmap, tfa9865->dev_items, tfa9865->num_dev_items);
+
+	tfa9865_lock_keys(regmap);
 	if (ret)
 		return ret;
 
@@ -391,8 +573,293 @@ static int tfa9865_init(struct tfa9865 *tfa9865)
 			   TFA9865_TDM_GAIN_TDMSPKG_MAX << TFA9865_TDM_GAIN_TDMSPKG,
 			   5 << TFA9865_TDM_GAIN_TDMSPKG);
 
+	/* Start in the first profile of the container, as the vendor driver */
+	if (tfa9865->num_profiles) {
+		ret = tfa9865_set_profile(tfa9865, 0, false);
+		if (ret)
+			return ret;
+	}
+
 	/* Configuration done, let the device manager start on power up */
 	return regmap_set_bits(regmap, TFA9865_SYS_CTRL1, TFA9865_SYS_CTRL1_MANSCONF);
+}
+
+/*
+ * The vendor tuning container (tfa98xx.cnt), little endian and packed, as
+ * in the NXP tfa98xx driver: a header with an index of device lists, each
+ * of them a list of descriptors (board settings, then the profiles).
+ */
+#define TFA_CNT_HDR_NDEV	40
+#define TFA_CNT_HDR_INDEX	46
+#define TFA_DSC_OFFSET(d)	((d) & 0xffffff)
+#define TFA_DSC_TYPE(d)		((d) >> 24)
+
+enum {
+	TFA_DSC_PROFILE = 1,
+	TFA_DSC_REGISTER = 2,
+	TFA_DSC_STRING = 3,
+	TFA_DSC_FILE = 4,
+	TFA_DSC_PATCH = 5,
+	TFA_DSC_BITFIELD = 16,
+	TFA_DSC_DEFAULT = 17,
+};
+
+/* Fields the driver controls itself: power down, amplifier, boost, sample rate */
+#define TFA9865_OWN_CTRL0	(BIT(TFA9865_SYS_CTRL0_PWDN) | TFA9865_SYS_CTRL0_I2CR | \
+				 BIT(TFA9865_SYS_CTRL0_AMPE) | BIT(TFA9865_SYS_CTRL0_DCA))
+#define TFA9865_OWN_CTRL1	TFA9865_SYS_CTRL1_MANSCONF
+#define TFA9865_OWN_CTRL2	TFA9865_SYS_CTRL2_AUDFS
+
+static bool tfa_cnt_has(const struct firmware *fw, u32 off, size_t len)
+{
+	return off <= fw->size && len <= fw->size - off;
+}
+
+static int tfa_cnt_desc(const struct firmware *fw, u32 off, u32 *desc)
+{
+	if (!tfa_cnt_has(fw, off, 4))
+		return -EINVAL;
+	*desc = get_unaligned_le32(fw->data + off);
+
+	return 0;
+}
+
+static const char *tfa_cnt_string(const struct firmware *fw, u32 desc)
+{
+	u32 off = TFA_DSC_OFFSET(desc);
+
+	if (TFA_DSC_TYPE(desc) != TFA_DSC_STRING || off >= fw->size ||
+	    !memchr(fw->data + off, 0, fw->size - off))
+		return NULL;
+
+	return (const char *)fw->data + off;
+}
+
+/*
+ * Turn a bitfield or register descriptor into a register write. Fields the
+ * driver controls are left out; in a profile, the boost and power down bits
+ * set what the profile wants of them.
+ */
+static int tfa_cnt_item(const struct firmware *fw, u32 desc, struct tfa9865_item *item,
+			struct tfa9865_profile *prof)
+{
+	u32 off = TFA_DSC_OFFSET(desc);
+	unsigned int pos, len;
+	u16 field, value;
+
+	switch (TFA_DSC_TYPE(desc)) {
+	case TFA_DSC_BITFIELD:
+		if (!tfa_cnt_has(fw, off, 4))
+			return -EINVAL;
+		value = get_unaligned_le16(fw->data + off);
+		field = get_unaligned_le16(fw->data + off + 2);
+		pos = (field >> 4) & 0xf;
+		len = (field & 0xf) + 1;
+		if (pos + len > 16)
+			return -EINVAL;
+		item->reg = field >> 8;
+		item->mask = GENMASK(pos + len - 1, pos);
+		item->val = (value << pos) & item->mask;
+		break;
+	case TFA_DSC_REGISTER:
+		if (!tfa_cnt_has(fw, off, 5))
+			return -EINVAL;
+		item->reg = fw->data[off];
+		item->val = get_unaligned_le16(fw->data + off + 1);
+		item->mask = get_unaligned_le16(fw->data + off + 3);
+		item->val &= item->mask;
+		break;
+	default:
+		return 0;	/* not a register write */
+	}
+
+	switch (item->reg) {
+	case TFA9865_SYS_CTRL0:
+		if (prof && (item->mask & BIT(TFA9865_SYS_CTRL0_DCA)))
+			prof->boost = item->val & BIT(TFA9865_SYS_CTRL0_DCA);
+		if (prof && (item->mask & BIT(TFA9865_SYS_CTRL0_PWDN)))
+			prof->standby = item->val & BIT(TFA9865_SYS_CTRL0_PWDN);
+		item->mask &= ~TFA9865_OWN_CTRL0;
+		break;
+	case TFA9865_SYS_CTRL1:
+		item->mask &= ~TFA9865_OWN_CTRL1;
+		break;
+	case TFA9865_SYS_CTRL2:
+		item->mask &= ~TFA9865_OWN_CTRL2;
+		break;
+	}
+	item->val &= item->mask;
+
+	return item->mask ? 1 : 0;
+}
+
+/* Collect the register writes of a descriptor list, up to a stop type */
+static int tfa_cnt_items(struct device *dev, const struct firmware *fw, u32 list,
+			 unsigned int num, struct tfa9865_item **items,
+			 unsigned int *num_items, struct tfa9865_profile *prof,
+			 unsigned int *next)
+{
+	struct tfa9865_item item;
+	unsigned int i;
+	u32 desc;
+	int ret;
+
+	*items = devm_kcalloc(dev, num, sizeof(**items), GFP_KERNEL);
+	if (!*items)
+		return -ENOMEM;
+	*num_items = 0;
+
+	for (i = 0; i < num; i++) {
+		ret = tfa_cnt_desc(fw, list + 4 * i, &desc);
+		if (ret)
+			return ret;
+
+		switch (TFA_DSC_TYPE(desc)) {
+		case TFA_DSC_PROFILE:
+		case TFA_DSC_FILE:
+		case TFA_DSC_PATCH:
+		case TFA_DSC_DEFAULT:
+			goto out;
+		}
+
+		ret = tfa_cnt_item(fw, desc, &item, prof);
+		if (ret < 0)
+			return ret;
+		if (ret)
+			(*items)[(*num_items)++] = item;
+	}
+out:
+	if (next)
+		*next = i;
+
+	return 0;
+}
+
+static int tfa9865_parse_profile(struct device *dev, const struct firmware *fw, u32 off,
+				 struct tfa9865_profile *prof)
+{
+	unsigned int num, skip;
+	u32 desc;
+	int ret;
+
+	if (!tfa_cnt_has(fw, off, 8) || !fw->data[off])
+		return -EINVAL;
+	num = fw->data[off] - 1;	/* items, without the name */
+	ret = tfa_cnt_desc(fw, off + 4, &desc);
+	if (ret)
+		return ret;
+	prof->name = tfa_cnt_string(fw, desc);
+	if (!prof->name || !tfa_cnt_has(fw, off + 8, 4 * num))
+		return -EINVAL;
+
+	ret = tfa_cnt_items(dev, fw, off + 8, num, &prof->enter, &prof->num_enter,
+			    prof, &skip);
+	if (ret)
+		return ret;
+
+	/* What follows the default marker restores the settings on leaving */
+	if (skip < num) {
+		ret = tfa_cnt_items(dev, fw, off + 8 + 4 * (skip + 1), num - skip - 1,
+				    &prof->leave, &prof->num_leave, NULL, NULL);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int tfa9865_parse_cnt(struct tfa9865 *tfa9865, struct device *dev,
+			     const struct firmware *fw, unsigned int addr)
+{
+	unsigned int ndev, d, i, num, nprof = 0;
+	u32 desc, off = 0;
+	int ret;
+
+	if (!tfa_cnt_has(fw, 0, TFA_CNT_HDR_INDEX) || memcmp(fw->data, "PM", 2))
+		return -EINVAL;
+
+	/* Find the device list of this amplifier by its I2C address */
+	ndev = get_unaligned_le16(fw->data + TFA_CNT_HDR_NDEV);
+	for (d = 0; d < ndev; d++) {
+		ret = tfa_cnt_desc(fw, TFA_CNT_HDR_INDEX + 4 * d, &desc);
+		if (ret)
+			return ret;
+		off = TFA_DSC_OFFSET(desc);
+		if (!tfa_cnt_has(fw, off, 12))
+			return -EINVAL;
+		if (fw->data[off + 2] == addr)
+			break;
+	}
+	if (d == ndev)
+		return -ENOENT;
+
+	num = fw->data[off];
+	if (!tfa_cnt_has(fw, off + 12, 4 * num))
+		return -EINVAL;
+
+	/* The board settings come first */
+	ret = tfa_cnt_items(dev, fw, off + 12, num, &tfa9865->dev_items,
+			    &tfa9865->num_dev_items, NULL, NULL);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < num; i++)
+		if (TFA_DSC_TYPE(get_unaligned_le32(fw->data + off + 12 + 4 * i)) ==
+		    TFA_DSC_PROFILE)
+			nprof++;
+	if (!nprof)
+		return 0;
+
+	tfa9865->profiles = devm_kcalloc(dev, nprof, sizeof(*tfa9865->profiles), GFP_KERNEL);
+	tfa9865->profile_names = devm_kcalloc(dev, nprof, sizeof(char *), GFP_KERNEL);
+	if (!tfa9865->profiles || !tfa9865->profile_names)
+		return -ENOMEM;
+
+	for (i = 0; i < num; i++) {
+		struct tfa9865_profile *prof = &tfa9865->profiles[tfa9865->num_profiles];
+
+		desc = get_unaligned_le32(fw->data + off + 12 + 4 * i);
+		if (TFA_DSC_TYPE(desc) != TFA_DSC_PROFILE)
+			continue;
+
+		ret = tfa9865_parse_profile(dev, fw, TFA_DSC_OFFSET(desc), prof);
+		if (ret)
+			return ret;
+
+		/* The firmware is released after probe */
+		prof->name = devm_kstrdup(dev, prof->name, GFP_KERNEL);
+		if (!prof->name)
+			return -ENOMEM;
+		tfa9865->profile_names[tfa9865->num_profiles++] = prof->name;
+	}
+
+	return 0;
+}
+
+static int tfa9865_load_cnt(struct tfa9865 *tfa9865, struct i2c_client *i2c)
+{
+	struct device *dev = &i2c->dev;
+	const struct firmware *fw;
+	const char *name;
+	int ret;
+
+	if (device_property_read_string(dev, "firmware-name", &name))
+		return 0;
+
+	ret = request_firmware(&fw, name, dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to load %s\n", name);
+
+	ret = tfa9865_parse_cnt(tfa9865, dev, fw, i2c->addr);
+	release_firmware(fw);
+	if (ret)
+		return dev_err_probe(dev, ret, "no valid entry for 0x%02x in %s\n",
+				     i2c->addr, name);
+
+	dev_dbg(dev, "%s: %u board settings, %u profiles\n", name,
+		tfa9865->num_dev_items, tfa9865->num_profiles);
+
+	return 0;
 }
 
 static int tfa9865_i2c_probe(struct i2c_client *i2c)
@@ -408,6 +875,8 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 
 	i2c_set_clientdata(i2c, tfa9865);
 	tfa9865->tdm_slot = -1;
+	/* Without a tuning container the boost converter runs with the output */
+	tfa9865->boost = true;
 
 	ret = devm_mutex_init(dev, &tfa9865->lock);
 	if (ret)
@@ -447,6 +916,10 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 	devrev = FIELD_GET(TFA9865_DEVICE_INFO_DEVREV, val);
 	if (((devrev >> 2) & 0x3) != 1 || (devrev & 0xf0))
 		return dev_err_probe(dev, -ENODEV, "unsupported device revision %#x\n", devrev);
+
+	ret = tfa9865_load_cnt(tfa9865, i2c);
+	if (ret)
+		return ret;
 
 	ret = tfa9865_init(tfa9865);
 	if (ret)
