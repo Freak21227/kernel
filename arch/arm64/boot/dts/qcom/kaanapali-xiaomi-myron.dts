@@ -33,9 +33,6 @@
 #include "pmk8850.dtsi"              /* SPMI0: SID-0       */
 #include "pmr735d-kaanapali.dtsi"    /* SPMI1: SID-10      */
 
-/* Dynamically placed downstream; the modem is not brought up here. */
-/delete-node/ &rmtfs_mem;
-
 / {
 	model = "Xiaomi POCO F8 Ultra";
 	compatible = "xiaomi,myron", "qcom,kaanapali";
@@ -1166,6 +1163,19 @@
 	qcom,squelch-detector-bp = <(-5000)>;
 	qcom,tune-usb2-slew = /bits/ 8 <0x3>;
 	qcom,tune-usb2-preem = /bits/ 8 <0x5>;
+
+	status = "okay";
+};
+
+&ipa {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/ipa_fws.mbn";
+
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/modem.mbn",
+			"qcom/kaanapali/xiaomi/myron/modem_dtb.mbn";
 
 	status = "okay";
 };
