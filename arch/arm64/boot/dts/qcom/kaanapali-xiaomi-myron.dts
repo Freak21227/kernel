@@ -1081,6 +1081,60 @@
 };
 
 /*
+ * Speaker amplifiers, on the primary TDM interface (4 slots of 32 bits).
+ * Names and slots as in the stock tfa98xx.cnt container: "left" (0x36,
+ * slot 0, also drives the earpiece), "right" (0x35, slot 1) and "bottom"
+ * (0x34, slot 2). Reset and interrupt pins as in the stock FDT.
+ */
+&i2c13 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	speaker_bottom: amplifier@34 {
+		compatible = "nxp,tfa9865";
+		reg = <0x34>;
+		interrupts-extended = <&tlmm 47 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_bottom_default>;
+		pinctrl-names = "default";
+
+		sound-name-prefix = "Bottom";
+		#sound-dai-cells = <0>;
+	};
+
+	speaker_right: amplifier@35 {
+		compatible = "nxp,tfa9865";
+		reg = <0x35>;
+		interrupts-extended = <&tlmm 11 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 10 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_right_default>;
+		pinctrl-names = "default";
+
+		sound-name-prefix = "Right";
+		#sound-dai-cells = <0>;
+	};
+
+	speaker_left: amplifier@36 {
+		compatible = "nxp,tfa9865";
+		reg = <0x36>;
+		interrupts-extended = <&tlmm 167 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 166 GPIO_ACTIVE_LOW>;
+		vddd-supply = <&vreg_l15b_1p8>;
+
+		pinctrl-0 = <&speaker_left_default>;
+		pinctrl-names = "default";
+
+		sound-name-prefix = "Left";
+		#sound-dai-cells = <0>;
+	};
+};
+
+/*
  * pm8010_n (SID 0xd) is listed by the stock FDT (a multi-SKU superset) but
  * the RPMh command DB of this device has no L*N_E1 resources, i.e. the PMIC
  * is not fitted. Its regulators are left out above; keep the SPMI node off.
@@ -1277,6 +1331,54 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	speaker_bottom_default: speaker-bottom-default-state {
+		reset-pins {
+			pins = "gpio54";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-disable;
+		};
+
+		int-pins {
+			pins = "gpio47";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	speaker_left_default: speaker-left-default-state {
+		reset-pins {
+			pins = "gpio166";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-disable;
+		};
+
+		int-pins {
+			pins = "gpio167";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	speaker_right_default: speaker-right-default-state {
+		reset-pins {
+			pins = "gpio10";
+			function = "gpio";
+			drive-strength = <16>;
+			bias-disable;
+		};
+
+		int-pins {
+			pins = "gpio11";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
 	};
 
 	ts_spi_data: ts-spi-data-state {
