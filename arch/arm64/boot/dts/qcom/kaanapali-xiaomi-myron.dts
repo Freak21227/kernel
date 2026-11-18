@@ -1192,10 +1192,12 @@
 
 /*
  * LRA vibrator. The stock FDT drives it at 1286 mV with a 5882 us period
- * (170 Hz); rounded down to the 50 mV and 5 us steps of the binding.
+ * (170 Hz); rounded down to the 50 mV and 5 us steps of the binding. Its
+ * short click waveforms are played at 3600 mV.
  */
 &pmih0108_haptics {
 	qcom,vmax-microvolt = <1250000>;
+	qcom,short-effect-vmax-microvolt = <3600000>;
 	qcom,lra-period-us = <5880>;
 
 	status = "okay";
