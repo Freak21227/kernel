@@ -92,7 +92,9 @@ struct tfa9865 {
 	struct mutex lock;
 	bool powered;
 	bool unmuted;
-	/* TDM slot of the amplifier input, -1 for the I2S slots set at reset */
+	/* TDM frame of 4 32-bit slots instead of the I2S slots set at reset */
+	bool tdm;
+	/* TDM slot of the amplifier input, -1 to keep the one programmed */
 	int tdm_slot;
 
 	/* Board settings and profiles of the vendor tuning container */
@@ -383,6 +385,7 @@ static int tfa9865_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
 	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(dai->component);
 
 	if (!slots) {
+		tfa9865->tdm = false;
 		tfa9865->tdm_slot = -1;
 		return 0;
 	}
@@ -393,14 +396,30 @@ static int tfa9865_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
 		return -EINVAL;
 	}
 
-	/* The amplifier plays one slot */
-	if (hweight32(rx_mask) != 1 || __ffs(rx_mask) >= slots) {
+	/*
+	 * The amplifier plays one slot. Without an RX mask it keeps the slot
+	 * programmed, e.g. by the vendor tuning container: several amplifiers
+	 * of one link then play their own slot.
+	 */
+	if (rx_mask && (hweight32(rx_mask) != 1 || __ffs(rx_mask) >= slots)) {
 		dev_err(dai->dev, "unsupported TDM rx mask: %#x\n", rx_mask);
 		return -EINVAL;
 	}
 
-	tfa9865->tdm_slot = __ffs(rx_mask);
+	tfa9865->tdm = true;
+	tfa9865->tdm_slot = rx_mask ? __ffs(rx_mask) : -1;
 
+	return 0;
+}
+
+/*
+ * No default masks: without an RX mask the amplifier keeps its programmed
+ * slot (see tfa9865_set_tdm_slot), the generic translation would make it
+ * the first slots of the frame.
+ */
+static int tfa9865_xlate_tdm_slot_mask(unsigned int slots, unsigned int *tx_mask,
+				       unsigned int *rx_mask)
+{
 	return 0;
 }
 
@@ -419,10 +438,13 @@ static int tfa9865_set_tdm(struct tfa9865 *tfa9865)
 	if (ret)
 		return ret;
 
-	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG1, TFA9865_TDM_CFG1_TDMSPKS_MASK,
-				 FIELD_PREP(TFA9865_TDM_CFG1_TDMSPKS_MASK, tfa9865->tdm_slot));
-	if (ret)
-		return ret;
+	if (tfa9865->tdm_slot >= 0) {
+		ret = regmap_update_bits(regmap, TFA9865_TDM_CFG1, TFA9865_TDM_CFG1_TDMSPKS_MASK,
+					 FIELD_PREP(TFA9865_TDM_CFG1_TDMSPKS_MASK,
+						    tfa9865->tdm_slot));
+		if (ret)
+			return ret;
+	}
 
 	return regmap_set_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_TDME);
 }
@@ -449,7 +471,7 @@ static int tfa9865_hw_params(struct snd_pcm_substream *substream,
 		return sr;
 	}
 
-	if (tfa9865->tdm_slot >= 0) {
+	if (tfa9865->tdm) {
 		ret = tfa9865_set_tdm(tfa9865);
 		if (ret)
 			return ret;
@@ -473,6 +495,7 @@ static int tfa9865_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 static const struct snd_soc_dai_ops tfa9865_dai_ops = {
 	.hw_params = tfa9865_hw_params,
 	.set_tdm_slot = tfa9865_set_tdm_slot,
+	.xlate_tdm_slot_mask = tfa9865_xlate_tdm_slot_mask,
 	.mute_stream = tfa9865_mute_stream,
 	.no_capture_mute = 1,
 };
