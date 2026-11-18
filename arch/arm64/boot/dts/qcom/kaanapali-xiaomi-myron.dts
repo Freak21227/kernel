@@ -269,6 +269,43 @@
 	};
 
 	/*
+	 * The three TFA9865 speaker amplifiers on the primary TDM interface:
+	 * a frame of 4 slots of 32 bits, the amplifiers play slots 0-2 (the
+	 * slots of their tuning container, which they keep), as on stock
+	 * (TDM-LPAIF-RX-PRIMARY: 3 channels of 32 bits).
+	 */
+	sound {
+		compatible = "qcom,kaanapali-sndcard", "qcom,sm8450-sndcard";
+		model = "Xiaomi-Myron";
+
+		pinctrl-0 = <&speaker_tdm_active>;
+		pinctrl-names = "default";
+
+		speaker-playback-dai-link {
+			link-name = "Speaker Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai PRIMARY_TDM_RX_0>;
+
+				dai-tdm-slot-num = <4>;
+				dai-tdm-slot-width = <32>;
+				dai-tdm-slot-rx-mask = <1 1 1 0>;
+			};
+
+			codec {
+				sound-dai = <&speaker_left>, <&speaker_right>, <&speaker_bottom>;
+
+				dai-tdm-slot-num = <4>;
+				dai-tdm-slot-width = <32>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+	};
+
+	/*
 	 * WCN7860 ("peach") Wi-Fi/Bluetooth combo chip. Enable GPIOs and supply
 	 * rails match the stock "qcom,cnss-peach" and "wcn786x" nodes
 	 * (pmu_vreg_map: S2J1, S1J1, S7F0, S8F0).
@@ -1242,6 +1279,17 @@
  * Started by the bootloader and attached to (early_boot); the images are
  * only used if it has to be (re)started from Linux.
  */
+&q6apmbedai {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	dai@18 {
+		reg = <PRIMARY_TDM_RX_0>;
+		clocks = <&q6prmcc LPASS_CLK_ID_PRI_TDM_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+		clock-names = "bclk";
+	};
+};
+
 &remoteproc_soccp {
 	firmware-name = "qcom/kaanapali/xiaomi/myron/soccp.mbn",
 			"qcom/kaanapali/xiaomi/myron/soccp_dtb.mbn";
@@ -1382,6 +1430,37 @@
 			function = "gpio";
 			drive-strength = <2>;
 			bias-pull-up;
+		};
+	};
+
+	speaker_tdm_active: speaker-tdm-active-state {
+		/* Stock tdm0_*_active */
+		sck-pins {
+			pins = "gpio122";
+			function = "i2s0_sck";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data0-pins {
+			pins = "gpio123";
+			function = "i2s0_data0";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio124";
+			function = "i2s0_data1";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		ws-pins {
+			pins = "gpio125";
+			function = "i2s0_ws";
+			drive-strength = <8>;
+			bias-disable;
 		};
 	};
 
