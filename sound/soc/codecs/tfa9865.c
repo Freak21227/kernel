@@ -40,8 +40,15 @@
 #define TFA9865_HIDE_UNHIDE_KEY		0x0f
 #define TFA9865_STATUS_FLAGS2		0x12
 #define TFA9865_STATUS_FLAGS2_MANSTATE	GENMASK(3, 0)	/* device manager state */
+#define TFA9865_TDM_CFG0		0x20
+#define TFA9865_TDM_CFG0_TDME		BIT(0)		/* enable TDM interface */
+#define TFA9865_TDM_CFG0_TDMSLOTS	GENMASK(7, 6)	/* slots in frame */
+#define TFA9865_TDM_CFG0_TDMSLLN	GENMASK(9, 8)	/* bits in slot */
+#define TFA9865_TDM_CFG0_TDMSSIZE	GENMASK(11, 10)	/* sample size per slot */
+#define TFA9865_TDM_CFG0_TDMNBCK	GENMASK(15, 12)	/* BCKs in frame */
 #define TFA9865_TDM_CFG1		0x21
 #define TFA9865_TDM_CFG1_TDMSPKS	8	/* slot for the amplifier input */
+#define TFA9865_TDM_CFG1_TDMSPKS_MASK	GENMASK(11, 8)
 #define TFA9865_TDM_GAIN		0x5f
 #define TFA9865_TDM_GAIN_TDMSPKG	5	/* input attenuation */
 #define TFA9865_TDM_GAIN_TDMSPKG_MAX	31
@@ -62,6 +69,8 @@ struct tfa9865 {
 	struct mutex lock;
 	bool powered;
 	bool unmuted;
+	/* TDM slot of the amplifier input, -1 for the I2S slots set at reset */
+	int tdm_slot;
 };
 
 /*
@@ -170,14 +179,77 @@ static int tfa9865_find_sample_rate(unsigned int rate)
 	return -EINVAL;
 }
 
+/*
+ * TDM frame of 4 slots of 32 bits: the field values the vendor driver
+ * programs for this frame on the Xiaomi POCO F8 Ultra (TDM_CFG0 0x4f41).
+ * The encoding of other frames is not known.
+ */
+#define TFA9865_TDM_4X32_CFG0	(FIELD_PREP(TFA9865_TDM_CFG0_TDMSLOTS, 1) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSLLN, 3) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSSIZE, 3) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMNBCK, 4))
+#define TFA9865_TDM_CFG0_FRAME	(TFA9865_TDM_CFG0_TDMSLOTS | TFA9865_TDM_CFG0_TDMSLLN | \
+				 TFA9865_TDM_CFG0_TDMSSIZE | TFA9865_TDM_CFG0_TDMNBCK)
+
+static int tfa9865_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
+				unsigned int rx_mask, int slots, int slot_width)
+{
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(dai->component);
+
+	if (!slots) {
+		tfa9865->tdm_slot = -1;
+		return 0;
+	}
+
+	if (slots != 4 || slot_width != 32) {
+		dev_err(dai->dev, "unsupported TDM frame: %d slots of %d bits\n",
+			slots, slot_width);
+		return -EINVAL;
+	}
+
+	/* The amplifier plays one slot */
+	if (hweight32(rx_mask) != 1 || __ffs(rx_mask) >= slots) {
+		dev_err(dai->dev, "unsupported TDM rx mask: %#x\n", rx_mask);
+		return -EINVAL;
+	}
+
+	tfa9865->tdm_slot = __ffs(rx_mask);
+
+	return 0;
+}
+
+static int tfa9865_set_tdm(struct tfa9865 *tfa9865)
+{
+	struct regmap *regmap = tfa9865->regmap;
+	int ret;
+
+	/* Stop the TDM interface while its frame changes */
+	ret = regmap_clear_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_TDME);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_FRAME,
+				 TFA9865_TDM_4X32_CFG0);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG1, TFA9865_TDM_CFG1_TDMSPKS_MASK,
+				 FIELD_PREP(TFA9865_TDM_CFG1_TDMSPKS_MASK, tfa9865->tdm_slot));
+	if (ret)
+		return ret;
+
+	return regmap_set_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_TDME);
+}
+
 static int tfa9865_hw_params(struct snd_pcm_substream *substream,
 			     struct snd_pcm_hw_params *params,
 			     struct snd_soc_dai *dai)
 {
 	struct snd_soc_component *component = dai->component;
-	int sr;
+	struct tfa9865 *tfa9865 = snd_soc_component_get_drvdata(component);
+	int sr, ret;
 
-	/* Only the 32-bit I2S slots configured at reset are supported */
+	/* Only 32-bit slots are supported: the I2S slots set at reset, or TDM */
 	if (params_physical_width(params) != 32) {
 		dev_err(component->dev, "unsupported slot width: %d\n",
 			params_physical_width(params));
@@ -189,6 +261,12 @@ static int tfa9865_hw_params(struct snd_pcm_substream *substream,
 		dev_err(component->dev, "unsupported sample rate: %d\n",
 			params_rate(params));
 		return sr;
+	}
+
+	if (tfa9865->tdm_slot >= 0) {
+		ret = tfa9865_set_tdm(tfa9865);
+		if (ret)
+			return ret;
 	}
 
 	return snd_soc_component_update_bits(component, TFA9865_SYS_CTRL2,
@@ -208,6 +286,7 @@ static int tfa9865_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 
 static const struct snd_soc_dai_ops tfa9865_dai_ops = {
 	.hw_params = tfa9865_hw_params,
+	.set_tdm_slot = tfa9865_set_tdm_slot,
 	.mute_stream = tfa9865_mute_stream,
 	.no_capture_mute = 1,
 };
@@ -221,7 +300,8 @@ static struct snd_soc_dai_driver tfa9865_dai = {
 		.rate_min	= 8000,
 		.rate_max	= 48000,
 		.channels_min	= 1,
-		.channels_max	= 2,
+		/* 2 I2S slots, or a TDM frame of up to 4 slots shared by several amplifiers */
+		.channels_max	= 4,
 	},
 	.ops = &tfa9865_dai_ops,
 };
@@ -327,6 +407,7 @@ static int tfa9865_i2c_probe(struct i2c_client *i2c)
 		return -ENOMEM;
 
 	i2c_set_clientdata(i2c, tfa9865);
+	tfa9865->tdm_slot = -1;
 
 	ret = devm_mutex_init(dev, &tfa9865->lock);
 	if (ret)
