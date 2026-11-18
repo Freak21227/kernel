@@ -38,6 +38,8 @@ struct q6apm_graph;
 #define MODULE_ID_OPUS_DEC		0x07001174
 #define MODULE_ID_AUDIO_IF_SINK		0x0700117C
 #define MODULE_ID_AUDIO_IF_SOURCE	0x0700117D
+#define MODULE_ID_TDM_SINK		0x0700100E
+#define MODULE_ID_TDM_SOURCE		0x0700100F
 
 #define APM_CMD_GET_SPF_STATE		0x01001021
 #define APM_CMD_RSP_GET_SPF_STATE	0x02001007
@@ -545,6 +547,40 @@ struct param_id_i2s_intf_cfg {
 #define PORT_ID_I2S_INPUT		2
 #define PORT_ID_I2S_OUPUT		1
 #define I2S_STACK_SIZE			2048
+
+#define PARAM_ID_TDM_INTF_CFG		0x0800101B
+
+/*
+ * struct param_id_tdm_intf_cfg - TDM interface configuration of the TDM
+ * sink and source modules, which drive LPAIF TDM interfaces
+ * @lpaif_type: LPAIF type (LPAIF, RXTX, WSA, VA, AXI)
+ * @intf_idx: TDM interface (primary, secondary, ...)
+ * @sync_src: frame sync source (external/internal)
+ * @ctrl_data_out_enable: share the data-out line with other masters
+ * @slot_mask: active slots
+ * @nslots_per_frame: slots per frame
+ * @slot_width: slot width in bits
+ * @sync_mode: short (bit or slot) or long frame sync
+ * @ctrl_invert_sync_pulse: invert the frame sync
+ * @ctrl_sync_data_delay: data delay from the frame sync in bit clocks
+ * @reserved: zero
+ */
+struct param_id_tdm_intf_cfg {
+	uint32_t lpaif_type;
+	uint32_t intf_idx;
+	uint16_t sync_src;
+	uint16_t ctrl_data_out_enable;
+	uint32_t slot_mask;
+	uint16_t nslots_per_frame;
+	uint16_t slot_width;
+	uint16_t sync_mode;
+	uint16_t ctrl_invert_sync_pulse;
+	uint16_t ctrl_sync_data_delay;
+	uint16_t reserved;
+} __packed;
+
+#define TDM_SYNC_SRC_EXTERNAL		0x0
+#define TDM_SYNC_SRC_INTERNAL		0x1
 
 #define PARAM_ID_AUDIO_IF_INTF_CFG	0x08001B11
 
