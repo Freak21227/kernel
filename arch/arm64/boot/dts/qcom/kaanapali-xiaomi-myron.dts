@@ -282,6 +282,22 @@
 		pinctrl-0 = <&speaker_tdm_active>;
 		pinctrl-names = "default";
 
+		mic-capture-dai-link {
+			link-name = "Mic Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&lpass_txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
 		speaker-playback-dai-link {
 			link-name = "Speaker Playback";
 
@@ -974,16 +990,46 @@
  * LPASS NoCs are on: none of their nodes has QoS registers, so their probe
  * does not touch the LPASS power island before the ADSP is up.)
  */
+&lpass_tlmm {
+	dmic45_default: dmic45-default-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <8>;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			drive-strength = <8>;
+			input-enable;
+		};
+	};
+};
+
 &lpass_rxmacro {
 	status = "disabled";
 };
 
+/*
+ * Six digital microphones on the TX macro, as on stock (TX DMIC MUX, stock
+ * DMIC clock divider 4 of the 19.2 MHz macro clock): DMIC0/1 on LPI gpio6/7,
+ * DMIC2/3 on gpio8/9, DMIC4/5 on gpio12/13; calls use DMIC2, DMIC0 and
+ * DMIC4. Their supply is switched by TLMM gpio164 (dmic-power hog).
+ */
 &lpass_txmacro {
-	status = "disabled";
+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>, <&dmic45_default>;
+	pinctrl-names = "default";
+
+	qcom,dmic-sample-rate = <4800000>;
+
+	status = "okay";
 };
 
+/* Clock source (fsgen) of the TX macro */
 &lpass_vamacro {
-	status = "disabled";
+	status = "okay";
 };
 
 &lpass_wsa2macro {
@@ -1351,6 +1397,14 @@
 			       <74 1>,  /* eSE */
 			       <119 2>, /* SoCCP */
 			       <144 4>; /* CXM UART */
+
+	/* Supply switch of the digital microphones, high on stock while in use */
+	dmic-power-hog {
+		gpio-hog;
+		gpios = <164 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "dmic-power";
+	};
 
 	key_vol_up_default: key-vol-up-default-state {
 		pins = "gpio101";
