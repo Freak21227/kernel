@@ -169,6 +169,7 @@ struct haptics_play_req {
  * @ptn_base:     base address of the PTN peripheral
  * @t_lra_us:     LRA resonance period in microseconds
  * @vmax_mv:      maximum actuator drive voltage in millivolts
+ * @short_vmax_mv: drive voltage of short DIRECT_PLAY effects, 0 if unset
  * @fifo_len:     programmed HW FIFO depth in bytes
  * @gain:         playback gain scaler
  * @play_work:    delayed work that plays the queued requests
@@ -196,6 +197,7 @@ struct qcom_haptics {
 	u32 ptn_base;
 	u32 t_lra_us;
 	u32 vmax_mv;
+	u32 short_vmax_mv;
 	u32 fifo_len;
 	atomic_t gain;
 
@@ -446,9 +448,25 @@ static void haptics_queue_flush(struct qcom_haptics *h)
 	}
 }
 
+/*
+ * Short DIRECT_PLAY effects (key clicks) barely move an LRA at its steady
+ * drive voltage before they end; vendor firmware overdrives such short
+ * waveforms, so play them at qcom,short-effect-vmax-microvolt when set.
+ */
+#define SHORT_EFFECT_MAX_US	(100 * USEC_PER_MSEC)
+
+static u32 haptics_direct_play_vmax(struct qcom_haptics *h, u32 length_us)
+{
+	if (h->short_vmax_mv && length_us && length_us <= SHORT_EFFECT_MAX_US)
+		return h->short_vmax_mv;
+
+	return 0;
+}
+
 static int haptics_start_direct_play(struct qcom_haptics *h, int effect_id)
 {
 	struct qcom_haptics_effect *eff = &h->effects[effect_id];
+	u32 vmax = eff->vmax_mv ? eff->vmax_mv : h->vmax_mv;
 	int ret;
 
 	ret = haptics_clear_faults(h);
@@ -461,7 +479,7 @@ static int haptics_start_direct_play(struct qcom_haptics *h, int effect_id)
 	if (ret)
 		return ret;
 
-	ret = haptics_set_vmax(h, haptics_gain_scaled_vmax(h, h->vmax_mv));
+	ret = haptics_set_vmax(h, haptics_gain_scaled_vmax(h, vmax));
 	if (ret)
 		return ret;
 
@@ -877,6 +895,7 @@ static int haptics_upload_effect(struct input_dev *dev,
 		level = effect->u.constant.level <= 0 ? 0 : effect->u.constant.level;
 		priv->amplitude = (u8)mult_frac(level, 255, 0x7FFF);
 		priv->length_us = effect->replay.length * USEC_PER_MSEC;
+		priv->vmax_mv = haptics_direct_play_vmax(h, priv->length_us);
 		priv->mode = HAPTICS_DIRECT_PLAY;
 		return 0;
 
@@ -891,6 +910,7 @@ static int haptics_upload_effect(struct input_dev *dev,
 			    effect->u.rumble.weak_magnitude);
 		priv->amplitude = (u8)mult_frac(level, 255, 0xFFFF);
 		priv->length_us = effect->replay.length * USEC_PER_MSEC;
+		priv->vmax_mv = haptics_direct_play_vmax(h, priv->length_us);
 		priv->mode = HAPTICS_DIRECT_PLAY;
 		return 0;
 
@@ -906,6 +926,7 @@ static int haptics_upload_effect(struct input_dev *dev,
 				0 : effect->u.periodic.magnitude;
 			priv->amplitude = (u8)mult_frac(level, 255, 0x7FFF);
 			priv->length_us = effect->replay.length * USEC_PER_MSEC;
+			priv->vmax_mv = haptics_direct_play_vmax(h, priv->length_us);
 			priv->mode = HAPTICS_DIRECT_PLAY;
 			return 0;
 		}
@@ -1048,6 +1069,11 @@ static int qcom_haptics_probe(struct platform_device *pdev)
 		return dev_err_probe(h->dev, ret, "missing qcom,vmax-microvolt\n");
 
 	h->vmax_mv = clamp(vmax_uv / 1000, (u32)VMAX_STEP_MV, (u32)VMAX_MV_MAX);
+
+	if (!device_property_read_u32(h->dev, "qcom,short-effect-vmax-microvolt",
+				      &vmax_uv))
+		h->short_vmax_mv = clamp(vmax_uv / 1000, h->vmax_mv,
+					 (u32)VMAX_MV_MAX);
 
 	ret = haptics_config_lra_period(h);
 	if (ret)
