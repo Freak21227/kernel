@@ -44,6 +44,7 @@
 #define TFA9865_STATUS_FLAGS2_MANSTATE	GENMASK(3, 0)	/* device manager state */
 #define TFA9865_TDM_CFG0		0x20
 #define TFA9865_TDM_CFG0_TDME		BIT(0)		/* enable TDM interface */
+#define TFA9865_TDM_CFG0_TDMFSPOL	BIT(5)		/* frame sync polarity */
 #define TFA9865_TDM_CFG0_TDMSLOTS	GENMASK(7, 6)	/* slots in frame */
 #define TFA9865_TDM_CFG0_TDMSLLN	GENMASK(9, 8)	/* bits in slot */
 #define TFA9865_TDM_CFG0_TDMSSIZE	GENMASK(11, 10)	/* sample size per slot */
@@ -376,8 +377,15 @@ static int tfa9865_find_sample_rate(unsigned int rate)
 				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSLLN, 3) | \
 				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSSIZE, 3) | \
 				 FIELD_PREP(TFA9865_TDM_CFG0_TDMNBCK, 4))
-#define TFA9865_TDM_CFG0_FRAME	(TFA9865_TDM_CFG0_TDMSLOTS | TFA9865_TDM_CFG0_TDMSLLN | \
-				 TFA9865_TDM_CFG0_TDMSSIZE | TFA9865_TDM_CFG0_TDMNBCK)
+#define TFA9865_TDM_CFG0_FRAME	(TFA9865_TDM_CFG0_TDMFSPOL | TFA9865_TDM_CFG0_TDMSLOTS | \
+				 TFA9865_TDM_CFG0_TDMSLLN | TFA9865_TDM_CFG0_TDMSSIZE | \
+				 TFA9865_TDM_CFG0_TDMNBCK)
+/* The I2S frame set at reset: 2 slots of 32 bits (TDM_CFG0 0x2f21) */
+#define TFA9865_I2S_2X32_CFG0	(TFA9865_TDM_CFG0_TDMFSPOL | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSLOTS, 0) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSLLN, 3) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMSSIZE, 3) | \
+				 FIELD_PREP(TFA9865_TDM_CFG0_TDMNBCK, 2))
 
 static int tfa9865_set_tdm_slot(struct snd_soc_dai *dai, unsigned int tx_mask,
 				unsigned int rx_mask, int slots, int slot_width)
@@ -426,6 +434,7 @@ static int tfa9865_xlate_tdm_slot_mask(unsigned int slots, unsigned int *tx_mask
 static int tfa9865_set_tdm(struct tfa9865 *tfa9865)
 {
 	struct regmap *regmap = tfa9865->regmap;
+	unsigned int frame = tfa9865->tdm ? TFA9865_TDM_4X32_CFG0 : TFA9865_I2S_2X32_CFG0;
 	int ret;
 
 	/* Stop the TDM interface while its frame changes */
@@ -433,12 +442,11 @@ static int tfa9865_set_tdm(struct tfa9865 *tfa9865)
 	if (ret)
 		return ret;
 
-	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_FRAME,
-				 TFA9865_TDM_4X32_CFG0);
+	ret = regmap_update_bits(regmap, TFA9865_TDM_CFG0, TFA9865_TDM_CFG0_FRAME, frame);
 	if (ret)
 		return ret;
 
-	if (tfa9865->tdm_slot >= 0) {
+	if (tfa9865->tdm && tfa9865->tdm_slot >= 0) {
 		ret = regmap_update_bits(regmap, TFA9865_TDM_CFG1, TFA9865_TDM_CFG1_TDMSPKS_MASK,
 					 FIELD_PREP(TFA9865_TDM_CFG1_TDMSPKS_MASK,
 						    tfa9865->tdm_slot));
@@ -471,11 +479,13 @@ static int tfa9865_hw_params(struct snd_pcm_substream *substream,
 		return sr;
 	}
 
-	if (tfa9865->tdm) {
-		ret = tfa9865_set_tdm(tfa9865);
-		if (ret)
-			return ret;
-	}
+	/*
+	 * Program the frame of the link: the vendor container may have set a
+	 * TDM frame, which an I2S link has to undo.
+	 */
+	ret = tfa9865_set_tdm(tfa9865);
+	if (ret)
+		return ret;
 
 	return snd_soc_component_update_bits(component, TFA9865_SYS_CTRL2,
 					     TFA9865_SYS_CTRL2_AUDFS,
