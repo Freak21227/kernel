@@ -349,6 +349,7 @@ struct mhi_controller_config {
  * @db_access: DB access states
  * @ee: MHI device execution environment
  * @dev_state: MHI device state
+ * @fast_saved_pm_state: PM state to go back to from a fast suspend, or 0
  * @dev_wake: Device wakeup count
  * @pending_pkts: Pending packets for the controller
  * @M0: Counter to track number of device MHI state changes
@@ -430,6 +431,7 @@ struct mhi_controller {
 	u32 db_access;
 	enum mhi_ee_type ee;
 	enum mhi_state dev_state;
+	u32 fast_saved_pm_state;
 	atomic_t dev_wake;
 	atomic_t pending_pkts;
 	u32 M0, M2, M3;
@@ -692,6 +694,34 @@ int mhi_pm_resume(struct mhi_controller *mhi_cntrl);
  * Return: 0 if the resume succeeds, a negative error code otherwise
  */
 int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_fast_suspend - Suspend the host side of MHI only
+ * @mhi_cntrl: MHI controller
+ *
+ * For a device that must wake the host by itself while the link stays up: the
+ * device is not sent to M3, where it waits for the host, but stays idle in M2.
+ * Until mhi_pm_fast_resume() the MHI core neither touches the device nor takes
+ * its interrupts. Undo it with mhi_pm_fast_resume() only.
+ *
+ * Return: 0 on success, -EBUSY if the device is not idle, or another negative
+ * error code
+ */
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_fast_resume - Resume from mhi_pm_fast_suspend()
+ * @mhi_cntrl: MHI controller
+ *
+ * Return: 0 on success, -EINVAL if the host was not suspended that way
+ */
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_is_suspended - Whether the host side of MHI is suspended
+ * @mhi_cntrl: MHI controller
+ */
+bool mhi_pm_is_suspended(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_download_rddm_image - Download ramdump image from device for

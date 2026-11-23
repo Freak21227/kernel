@@ -167,11 +167,15 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 
-	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
-	 * client driver to unprepare the channels.
+	 * client driver to unprepare the channels. A device that stays in M2
+	 * to wake the host keeps them too (mhi_pm_fast_suspend()).
 	 */
+	if (mhi_pm_is_suspended(mhi_dev->mhi_cntrl))
+		return 0;
+
+	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	if (state == MHI_STATE_M3)
 		return 0;
 
@@ -187,12 +191,15 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	enum mhi_state state;
 	int rc;
 
-	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, we won't unprepare channels
 	 * in suspend callback, therefore no need to prepare channels when
 	 * resume.
 	 */
+	if (mhi_pm_is_suspended(mhi_dev->mhi_cntrl))
+		return 0;
+
+	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	if (state == MHI_STATE_M3)
 		return 0;
 

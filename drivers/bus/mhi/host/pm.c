@@ -1047,6 +1047,132 @@ int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl)
 }
 EXPORT_SYMBOL_GPL(mhi_pm_resume_force);
 
+static void mhi_fast_irqs(struct mhi_controller *mhi_cntrl, bool enable)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	int i;
+
+	if (enable)
+		enable_irq(mhi_cntrl->irq[0]);
+	else
+		disable_irq(mhi_cntrl->irq[0]);
+
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
+		if (mhi_event->offload_ev)
+			continue;
+
+		if (enable)
+			enable_irq(mhi_cntrl->irq[mhi_event->irq]);
+		else
+			disable_irq(mhi_cntrl->irq[mhi_event->irq]);
+	}
+}
+
+/* An idle device is in M2 already; a busy one is not waited for long */
+#define MHI_FAST_SUSPEND_MS	1000
+
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	struct mhi_chan *itr, *tmp;
+	int ret, i;
+
+	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
+		return -EINVAL;
+
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		return -EIO;
+
+	if (atomic_read(&mhi_cntrl->dev_wake) ||
+	    atomic_read(&mhi_cntrl->pending_pkts))
+		return -EBUSY;
+
+	/* An idle device reports M1, and the host then moves it to M2 */
+	ret = wait_event_timeout(mhi_cntrl->state_event,
+				 mhi_cntrl->pm_state == MHI_PM_M2 ||
+				 MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+				 msecs_to_jiffies(MHI_FAST_SUSPEND_MS));
+	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
+		return -EIO;
+	if (!ret)
+		return -EBUSY;
+
+	/*
+	 * The interrupts are IRQF_NO_SUSPEND: left on, their handlers would
+	 * access the device in system sleep, when the link may belong to
+	 * someone else. Stop them, and let what they started finish.
+	 */
+	mhi_fast_irqs(mhi_cntrl, false);
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++)
+		if (!mhi_event->offload_ev)
+			tasklet_kill(&mhi_event->task);
+	flush_work(&mhi_cntrl->st_worker);
+
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	if (mhi_cntrl->pm_state != MHI_PM_M2 ||
+	    atomic_read(&mhi_cntrl->dev_wake) ||
+	    atomic_read(&mhi_cntrl->pending_pkts)) {
+		write_unlock_irq(&mhi_cntrl->pm_lock);
+		mhi_fast_irqs(mhi_cntrl, true);
+		return -EBUSY;
+	}
+	/* Host only: no transition of the device, so none to validate */
+	mhi_cntrl->fast_saved_pm_state = mhi_cntrl->pm_state;
+	mhi_cntrl->pm_state = MHI_PM_M3;
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
+		mutex_lock(&itr->mutex);
+		if (itr->mhi_dev)
+			mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
+		mutex_unlock(&itr->mutex);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_suspend);
+
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl)
+{
+	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	struct mhi_chan *itr, *tmp;
+	int i;
+
+	if (!mhi_cntrl->fast_saved_pm_state)
+		return -EINVAL;
+
+	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
+		mutex_lock(&itr->mutex);
+		if (itr->mhi_dev)
+			mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
+		mutex_unlock(&itr->mutex);
+	}
+
+	write_lock_irq(&mhi_cntrl->pm_lock);
+	/* An error found meanwhile stays */
+	if (mhi_cntrl->pm_state == MHI_PM_M3)
+		mhi_cntrl->pm_state = mhi_cntrl->fast_saved_pm_state;
+	mhi_cntrl->fast_saved_pm_state = 0;
+	write_unlock_irq(&mhi_cntrl->pm_lock);
+
+	mhi_fast_irqs(mhi_cntrl, true);
+
+	/* Catch up on what the device reported, and on a crash, without an IRQ */
+	mhi_intvec_threaded_handler(mhi_cntrl->irq[0], mhi_cntrl);
+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++)
+		if (!mhi_event->offload_ev && !mhi_event->cl_manage)
+			tasklet_schedule(&mhi_event->task);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mhi_pm_fast_resume);
+
+bool mhi_pm_is_suspended(struct mhi_controller *mhi_cntrl)
+{
+	return MHI_PM_IN_SUSPEND_STATE(mhi_cntrl->pm_state);
+}
+EXPORT_SYMBOL_GPL(mhi_pm_is_suspended);
+
 int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl)
 {
 	int ret;
