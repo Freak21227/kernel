@@ -1191,9 +1191,34 @@ void ath12k_pci_ext_irq_disable(struct ath12k_base *ab)
 	ath12k_pci_sync_ext_irqs(ab);
 }
 
+/*
+ * In M3 the chip waits for the host: it matches WoW patterns but never asks
+ * for the link. The vendor stack leaves it idle in M2 and suspends MHI on the
+ * host only ("fast M3"), so the chip can bring the link up by itself and wake
+ * the host with the wake MSI.
+ */
+static bool ath12k_pci_use_fast_m3(struct ath12k_base *ab)
+{
+	return ab->suspend_keeps_link && ath12k_pci_priv(ab)->wake_irq &&
+	       device_may_wakeup(ab->dev);
+}
+
 int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
+	int ret;
+
+	if (ath12k_pci_use_fast_m3(ab)) {
+		/* WoW is on: a wake may come from here on */
+		WRITE_ONCE(ar_pci->wake_irq_armed, true);
+		ret = mhi_pm_fast_suspend(ar_pci->mhi_ctrl);
+		if (!ret) {
+			ar_pci->mhi_fast_suspended = true;
+			return 0;
+		}
+		ath12k_warn(ab, "chip not idle for a fast suspend (%d), using M3\n",
+			    ret);
+	}
 
 	ath12k_mhi_suspend(ar_pci);
 
@@ -1203,6 +1228,13 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 int ath12k_pci_hif_resume(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
+
+	WRITE_ONCE(ar_pci->wake_irq_armed, false);
+
+	if (ar_pci->mhi_fast_suspended) {
+		ar_pci->mhi_fast_suspended = false;
+		return mhi_pm_fast_resume(ar_pci->mhi_ctrl);
+	}
 
 	ath12k_mhi_resume(ar_pci);
 
@@ -1866,7 +1898,7 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 
 	/*
 	 * Suspended into wake-on-WLAN on a host that keeps the link, the chip
-	 * stays in D0 with MHI in M3, as on the vendor stack: saving the state
+	 * stays in D0, as on the vendor stack: saving the state
 	 * keeps the PCI core from putting it and its root port into D3hot.
 	 */
 	if (!ret && ab->suspend_keeps_link && ath12k_core_wow_suspended(ab)) {

@@ -140,6 +140,8 @@ struct ath12k_pci {
 	/* The WoW wake vector's IRQ, 0 without one */
 	int wake_irq;
 	bool wake_irq_armed;
+	/* MHI left out of M3 through a WoW suspend (vendor "fast M3") */
+	bool mhi_fast_suspended;
 };
 
 struct ath12k_pci_driver {
