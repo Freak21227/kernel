@@ -137,6 +137,9 @@ struct ath12k_pci {
 	const struct ath12k_pci_reg_base *reg_base;
 
 	u32 window_reg_addr;
+	/* The WoW wake vector's IRQ, 0 without one */
+	int wake_irq;
+	bool wake_irq_armed;
 };
 
 struct ath12k_pci_driver {

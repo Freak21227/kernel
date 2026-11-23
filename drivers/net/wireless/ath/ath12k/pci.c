@@ -341,8 +341,74 @@ static void ath12k_pci_free_ext_irq(struct ath12k_base *ab, int num_ext_irq_grp)
 	}
 }
 
+static irqreturn_t ath12k_pci_wake_interrupt_handler(int irq, void *arg)
+{
+	struct ath12k_base *ab = arg;
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	ath12k_dbg(ab, ATH12K_DBG_PCI, "wake msi\n");
+
+	/*
+	 * MSIs cannot be armed as wakeup interrupts: wake the system here. The
+	 * link may not be the host's now, so no access to the chip.
+	 */
+	if (READ_ONCE(ab_pci->wake_irq_armed))
+		pm_wakeup_hard_event(ab->dev);
+
+	return IRQ_HANDLED;
+}
+
+/*
+ * The firmware wakes a host that keeps the link through suspend with an
+ * MSI of its own, whose data the host passes in QMI host capabilities
+ * (wake_msi), as the vendor host does. Without it the firmware matches the
+ * WoW wake event but cannot tell the host.
+ */
+static void ath12k_pci_config_wake_irq(struct ath12k_base *ab)
+{
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+	const struct ath12k_msi_config *msi_config = ab_pci->msi_config;
+	const struct ath12k_msi_user *user = NULL;
+	int i, irq, ret;
+
+	if (!test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags))
+		return;
+
+	for (i = 0; i < msi_config->total_users; i++)
+		if (!strcmp(msi_config->users[i].name, "WAKE"))
+			user = &msi_config->users[i];
+	if (!user)
+		return;
+
+	irq = ath12k_pci_get_msi_irq(ab->dev, user->base_vector);
+	if (irq < 0)
+		return;
+
+	/* Kept enabled through suspend: it is how the firmware wakes us */
+	ret = request_irq(irq, ath12k_pci_wake_interrupt_handler,
+			  IRQF_NO_SUSPEND, "wlan_wake", ab);
+	if (ret) {
+		ath12k_warn(ab, "failed to request the wake irq: %d\n", ret);
+		return;
+	}
+
+	ab_pci->wake_irq = irq;
+	ab->wake_msi = ab_pci->msi_ep_base_data + user->base_vector;
+	ab->wake_msi_valid = true;
+	ath12k_dbg(ab, ATH12K_DBG_PCI, "wake msi data %u irq %d\n",
+		   ab->wake_msi, irq);
+}
+
 static void ath12k_pci_free_irq(struct ath12k_base *ab)
 {
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	if (ab_pci->wake_irq) {
+		free_irq(ab_pci->wake_irq, ab);
+		ab_pci->wake_irq = 0;
+		ab->wake_msi_valid = false;
+	}
+
 	ath12k_pci_free_ce_irq(ab, ab->hw_params->ce_count);
 	ath12k_pci_free_ext_irq(ab, ATH12K_EXT_IRQ_GRP_NUM_MAX);
 }
@@ -1650,6 +1716,8 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		goto err_free_irq;
 	}
 
+	ath12k_pci_config_wake_irq(ab);
+
 	/* Invoke arch_init here so that arch-specific init operations
 	 * can utilize already initialized ab fields, such as HAL SRNGs.
 	 */
@@ -1801,8 +1869,15 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 	 * stays in D0 with MHI in M3, as on the vendor stack: saving the state
 	 * keeps the PCI core from putting it and its root port into D3hot.
 	 */
-	if (!ret && ab->suspend_keeps_link && ath12k_core_wow_suspended(ab))
+	if (!ret && ab->suspend_keeps_link && ath12k_core_wow_suspended(ab)) {
+		struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
 		pci_save_state(to_pci_dev(dev));
+
+		/* The firmware wakes the host with the wake MSI */
+		if (ab_pci->wake_irq)
+			WRITE_ONCE(ab_pci->wake_irq_armed, true);
+	}
 
 	return ret;
 }
@@ -1810,7 +1885,10 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 static __maybe_unused int ath12k_pci_pm_resume_early(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 	int ret;
+
+	WRITE_ONCE(ab_pci->wake_irq_armed, false);
 
 	ret = ath12k_core_resume_early(ab);
 	if (ret)
