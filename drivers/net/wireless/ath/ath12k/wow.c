@@ -75,7 +75,7 @@ int ath12k_wow_enable(struct ath12k *ar)
 
 	ath12k_warn(ab, "htc suspend not complete, failing after %d tries\n", i);
 
-	return -ETIMEDOUT;
+	return -EBUSY;
 }
 
 int ath12k_wow_wakeup(struct ath12k *ar)
@@ -858,6 +858,30 @@ static int ath12k_wow_set_keepalive(struct ath12k *ar,
 	return 0;
 }
 
+/* The firmware did not enter WoW: take back what was set up for it. */
+static void ath12k_wow_undo_suspend(struct ath12k *ar)
+{
+	int ret;
+
+	ret = ath12k_wow_set_keepalive(ar, WMI_STA_KEEPALIVE_METHOD_NULL_FRAME,
+				       WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to disable wow keepalive: %d\n", ret);
+
+	ret = ath12k_wow_clear_hw_filter(ar);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to clear hw filter: %d\n", ret);
+
+	ret = ath12k_wow_protocol_offload(ar, false);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to clear wow protocol offload events: %d\n",
+			    ret);
+
+	ret = ath12k_wow_cleanup(ar);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n", ret);
+}
+
 int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan)
 {
@@ -910,10 +934,25 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	}
 
 	ret = ath12k_wow_enable(ar);
+	if (ret == -EBUSY && ar->wow.refused < ATH12K_WOW_REFUSED_MAX) {
+		/*
+		 * The firmware is busy and stays up with its connection. Call
+		 * the suspend off, for the host to try again later: suspending
+		 * without WoW drops the connection and reloads the firmware,
+		 * and WoW fails more often after a reload.
+		 */
+		ar->wow.refused++;
+		ath12k_warn(ar->ab, "wow refused (%u in a row), suspend called off\n",
+			    ar->wow.refused);
+		ath12k_wow_undo_suspend(ar);
+		return -EBUSY;
+	}
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to start wow: %d\n", ret);
+		ar->wow.refused = 0;
 		goto cleanup;
 	}
+	ar->wow.refused = 0;
 
 	ath12k_hif_irq_disable(ar->ab);
 	ath12k_hif_ce_irq_disable(ar->ab);
