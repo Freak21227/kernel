@@ -1693,6 +1693,39 @@ static void qcom_pcie_cesta_dump(struct qcom_pcie *pcie, const char *when)
 static void qcom_pcie_icc_opp_update(struct qcom_pcie *pcie);
 static int qcom_pcie_set_max_opp(struct device *dev);
 
+static u32 qcom_pcie_ltssm(struct qcom_pcie *pcie)
+{
+	return FIELD_GET(PARF_LTSSM_STATE_MASK, readl(pcie->parf + PARF_LTSSM));
+}
+
+/*
+ * The sequencer takes some ms to put an idle link to sleep. An endpoint that
+ * uses the link meanwhile finds it without clocks, as Linux has let go of
+ * them. It uses it in short bursts (the Wi-Fi chip at each beacon): hand the
+ * link over right after one.
+ */
+#define QCOM_PCIE_SETTLE_IDLE_US	4000
+#define QCOM_PCIE_SETTLE_MAX_US		250000
+
+static void qcom_pcie_cesta_settle(struct qcom_pcie *pcie)
+{
+	ktime_t start = ktime_get(), idle = start, now;
+	bool used = false;
+
+	for (;;) {
+		now = ktime_get();
+		if (qcom_pcie_ltssm(pcie) != DW_PCIE_LTSSM_L1_IDLE) {
+			used = true;
+			idle = now;
+		}
+		if (used && ktime_us_delta(now, idle) >= QCOM_PCIE_SETTLE_IDLE_US)
+			break;
+		if (ktime_us_delta(now, start) >= QCOM_PCIE_SETTLE_MAX_US)
+			break;
+		usleep_range(100, 150);
+	}
+}
+
 /* The link sleeps in L1ss under CESTA; CLKREQ# wakes it. */
 static int qcom_pcie_cesta_suspend(struct qcom_pcie *pcie)
 {
@@ -1702,10 +1735,6 @@ static int qcom_pcie_cesta_suspend(struct qcom_pcie *pcie)
 	struct device *dev = pcie->pci->dev;
 	struct qcom_pcie_port *port;
 	int ret;
-
-	writel(PARF_CESTA_L1SS_SLEEP_EN, pcie->parf + PARF_CESTA_L1SS_SLEEP);
-	writel(PARF_CESTA_L1SS_SLEEP_EN | c->l1ss_sleep,
-	       pcie->parf + PARF_CESTA_L1SS_SLEEP);
 
 	ret = msm_gpio_wakeup_set(c->clkreq_pin, true);
 	if (ret)
@@ -1718,9 +1747,17 @@ static int qcom_pcie_cesta_suspend(struct qcom_pcie *pcie)
 		writel(0, c->pdc + PCIE_PDC_MAP);
 		writel(PCIE_PDC_CFG_FALLING, c->pdc + PCIE_PDC_CFG);
 		msm_gpio_wakeup_set(c->clkreq_pin, false);
-		writel(0, pcie->parf + PARF_CESTA_L1SS_SLEEP);
 		return ret;
 	}
+
+	/*
+	 * Only now: wait while Linux still holds the clocks, with the vote in
+	 * place, so that the sequencer gets a link that stays idle.
+	 */
+	qcom_pcie_cesta_settle(pcie);
+	writel(PARF_CESTA_L1SS_SLEEP_EN, pcie->parf + PARF_CESTA_L1SS_SLEEP);
+	writel(PARF_CESTA_L1SS_SLEEP_EN | c->l1ss_sleep,
+	       pcie->parf + PARF_CESTA_L1SS_SLEEP);
 
 	/*
 	 * From here the CRM sequencer owns the PCIe clock tree (core GDSC,
