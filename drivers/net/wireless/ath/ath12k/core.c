@@ -1734,11 +1734,33 @@ exit_restart:
 	complete(&ab->restart_completed);
 }
 
+/* The firmware no longer answers, and reported no crash: restart the device */
+void ath12k_core_fw_unresponsive(struct ath12k_base *ab)
+{
+	if (test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags) ||
+	    test_and_set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+		return;
+
+	ath12k_warn(ab, "firmware does not answer, restarting it\n");
+	set_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags);
+	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
+	queue_work(ab->workqueue_aux, &ab->reset_work);
+}
+
+static void ath12k_core_reset_power_down(struct ath12k_base *ab)
+{
+	ath12k_hif_irq_disable(ab);
+	ath12k_hif_ce_irq_disable(ab);
+
+	ath12k_hif_power_down(ab, false);
+}
+
 static void ath12k_core_reset(struct work_struct *work)
 {
 	struct ath12k_base *ab = container_of(work, struct ath12k_base, reset_work);
 	struct ath12k_hw_group *ag = ab->ag;
 	int reset_count, fail_cont_count, i;
+	bool unresponsive;
 	long time_left;
 
 	if (!(test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags))) {
@@ -1786,17 +1808,25 @@ static void ath12k_core_reset(struct work_struct *work)
 	ab->is_reset = true;
 	atomic_set(&ab->recovery_count, 0);
 
-	ath12k_coredump_collect(ab);
+	/*
+	 * Nothing to collect from firmware that does not answer, and register
+	 * accesses would wait for it: take the device down first.
+	 */
+	unresponsive = test_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags);
+	if (unresponsive)
+		ath12k_core_reset_power_down(ab);
+	else
+		ath12k_coredump_collect(ab);
+
 	ath12k_core_pre_reconfigure_recovery(ab);
 
 	ath12k_core_post_reconfigure_recovery(ab);
 
 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "waiting recovery start...\n");
 
-	ath12k_hif_irq_disable(ab);
-	ath12k_hif_ce_irq_disable(ab);
-
-	ath12k_hif_power_down(ab, false);
+	if (!unresponsive)
+		ath12k_core_reset_power_down(ab);
+	clear_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags);
 
 	/* prepare for power up */
 	ab->qmi.num_radios = U8_MAX;

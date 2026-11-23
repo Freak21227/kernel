@@ -996,17 +996,22 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 	lockdep_assert_wiphy(hw->wiphy);
 
 	ret = ath12k_hif_resume(ar->ab);
-	if (ret) {
-		ath12k_warn(ar->ab, "failed to resume hif: %d\n", ret);
-		goto exit;
-	}
 
+	/* Also on an error: the recovery disables them once more */
 	ath12k_hif_ce_irq_enable(ar->ab);
 	ath12k_hif_irq_enable(ar->ab);
+
+	if (ret) {
+		ath12k_warn(ar->ab, "failed to resume hif: %d\n", ret);
+		ath12k_core_fw_unresponsive(ar->ab);
+		goto exit;
+	}
 
 	ret = ath12k_wow_wakeup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to wakeup from wow: %d\n", ret);
+		if (ret == -ETIMEDOUT)
+			ath12k_core_fw_unresponsive(ar->ab);
 		goto exit;
 	}
 

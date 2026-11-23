@@ -142,6 +142,8 @@ struct ath12k_pci {
 	bool wake_irq_armed;
 	/* MHI left out of M3 through a WoW suspend (vendor "fast M3") */
 	bool mhi_fast_suspended;
+	/* The configuration as probed */
+	struct pci_saved_state *pci_state;
 };
 
 struct ath12k_pci_driver {

@@ -1584,6 +1584,19 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
 	/* restore aspm in case firmware bootup fails */
 	ath12k_pci_aspm_restore(ab_pci);
 
+	if (test_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags)) {
+		/* MHI would wait long for every answer: reset the chip first */
+		clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
+		/* A link that went down took the chip's configuration along */
+		if (ab_pci->pci_state &&
+		    !pci_load_saved_state(ab_pci->pdev, ab_pci->pci_state))
+			pci_restore_state(ab_pci->pdev);
+		ath12k_pci_msi_disable(ab_pci);
+		ath12k_pci_sw_reset(ab_pci->ab, false);
+		ath12k_mhi_force_stop(ab_pci);
+		return;
+	}
+
 	ath12k_pci_force_wake(ab_pci->ab);
 	ath12k_pci_msi_disable(ab_pci);
 	ath12k_mhi_stop(ab_pci, is_suspend);
@@ -1750,6 +1763,9 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 
 	ath12k_pci_config_wake_irq(ab);
 
+	pci_save_state(pdev);
+	ab_pci->pci_state = pci_store_saved_state(pdev);
+
 	/* Invoke arch_init here so that arch-specific init operations
 	 * can utilize already initialized ab fields, such as HAL SRNGs.
 	 */
@@ -1773,6 +1789,7 @@ err_free_irq:
 	/* __free_irq() expects the caller to have cleared the affinity hint */
 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
 	ath12k_pci_free_irq(ab);
+	kfree(ab_pci->pci_state);
 
 err_ce_free:
 	ath12k_ce_free_pipes(ab);
@@ -1827,6 +1844,7 @@ qmi_fail:
 
 	ath12k_hal_srng_deinit(ab);
 	ath12k_ce_free_pipes(ab);
+	kfree(ab_pci->pci_state);
 
 	ab_pci->device_family_ops->arch_deinit(ab);
 

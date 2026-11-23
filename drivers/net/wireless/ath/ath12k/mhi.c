@@ -513,6 +513,14 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
+/* For a device that did not answer and that the caller reset */
+void ath12k_mhi_force_stop(struct ath12k_pci *ab_pci)
+{
+	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_FORCE_POWER_OFF);
+	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
+	clear_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
+}
+
 void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);

@@ -265,6 +265,8 @@ enum ath12k_dev_flags {
 	ATH12K_FLAG_RAW_MODE,
 	ATH12K_FLAG_HW_CRYPTO_DISABLED,
 	ATH12K_FLAG_RECOVERY,
+	/* The firmware answers nothing and reports no crash */
+	ATH12K_FLAG_UNRESPONSIVE,
 	ATH12K_FLAG_UNREGISTERING,
 	ATH12K_FLAG_REGISTERED,
 	ATH12K_FLAG_QMI_FAIL,
@@ -1279,6 +1281,7 @@ int ath12k_core_resume(struct ath12k_base *ab);
 int ath12k_core_suspend(struct ath12k_base *ab);
 int ath12k_core_suspend_late(struct ath12k_base *ab);
 bool ath12k_core_wow_suspended(struct ath12k_base *ab);
+void ath12k_core_fw_unresponsive(struct ath12k_base *ab);
 void ath12k_core_hw_group_unassign(struct ath12k_base *ab);
 u8 ath12k_get_num_partner_link(struct ath12k *ar);
 
