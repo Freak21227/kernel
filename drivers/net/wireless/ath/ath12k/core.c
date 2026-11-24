@@ -1747,6 +1747,26 @@ void ath12k_core_fw_unresponsive(struct ath12k_base *ab)
 	queue_work(ab->workqueue_aux, &ab->reset_work);
 }
 
+/*
+ * The PCIe link went down and the bus resets the chip: hold every restart
+ * back until the link is up again, then boot the firmware from scratch.
+ */
+void ath12k_core_link_lost(struct ath12k_base *ab)
+{
+	set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+	set_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags);
+	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
+}
+
+void ath12k_core_link_back(struct ath12k_base *ab)
+{
+	if (test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))
+		return;
+
+	set_bit(ATH12K_FLAG_UNRESPONSIVE, &ab->dev_flags);
+	queue_work(ab->workqueue_aux, &ab->reset_work);
+}
+
 static void ath12k_core_reset_power_down(struct ath12k_base *ab)
 {
 	ath12k_hif_irq_disable(ab);

@@ -1954,6 +1954,55 @@ static const struct dev_pm_ops __maybe_unused ath12k_pci_pm_ops = {
 				     ath12k_pci_pm_resume_early)
 };
 
+/*
+ * The link went down (on a phone, mostly right after a WoW suspend) and the
+ * host bridge resets the root port, which powers the chip off and on again.
+ * Let it, then boot the firmware from scratch. Without these callbacks the
+ * PCI core marks the device as failed for good and drops every config
+ * access, so the restart can not even restore the BARs.
+ */
+static pci_ers_result_t ath12k_pci_error_detected(struct pci_dev *pdev,
+						  pci_channel_state_t state)
+{
+	struct ath12k_base *ab = pci_get_drvdata(pdev);
+
+	if (!ab || state == pci_channel_io_perm_failure)
+		return PCI_ERS_RESULT_DISCONNECT;
+
+	ath12k_warn(ab, "PCIe link lost, resetting the chip\n");
+	ath12k_core_link_lost(ab);
+
+	return PCI_ERS_RESULT_NEED_RESET;
+}
+
+static pci_ers_result_t ath12k_pci_slot_reset(struct pci_dev *pdev)
+{
+	struct ath12k_base *ab = pci_get_drvdata(pdev);
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	/* The chip came back from a power cycle with an empty configuration */
+	if (ab_pci->pci_state &&
+	    !pci_load_saved_state(pdev, ab_pci->pci_state))
+		pci_restore_state(pdev);
+	pci_set_master(pdev);
+
+	return PCI_ERS_RESULT_RECOVERED;
+}
+
+static void ath12k_pci_error_resume(struct pci_dev *pdev)
+{
+	struct ath12k_base *ab = pci_get_drvdata(pdev);
+
+	ath12k_info(ab, "PCIe link back, restarting the firmware\n");
+	ath12k_core_link_back(ab);
+}
+
+static const struct pci_error_handlers ath12k_pci_err_handler = {
+	.error_detected = ath12k_pci_error_detected,
+	.slot_reset = ath12k_pci_slot_reset,
+	.resume = ath12k_pci_error_resume,
+};
+
 int ath12k_pci_register_driver(const enum ath12k_device_family device_id,
 			       struct ath12k_pci_driver *driver)
 {
@@ -1980,6 +2029,7 @@ int ath12k_pci_register_driver(const enum ath12k_device_family device_id,
 	pci_driver->remove = ath12k_pci_remove;
 	pci_driver->shutdown = ath12k_pci_shutdown;
 	pci_driver->driver.pm = &ath12k_pci_pm_ops;
+	pci_driver->err_handler = &ath12k_pci_err_handler;
 
 	return pci_register_driver(pci_driver);
 }

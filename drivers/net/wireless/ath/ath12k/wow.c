@@ -992,7 +992,11 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 
 	lockdep_assert_wiphy(hw->wiphy);
 
-	ret = ath12k_hif_resume(ar->ab);
+	/* The link went down in the sleep and the chip was reset */
+	if (test_bit(ATH12K_FLAG_UNRESPONSIVE, &ar->ab->dev_flags))
+		ret = -ENOLINK;
+	else
+		ret = ath12k_hif_resume(ar->ab);
 
 	/* Also on an error: the recovery disables them once more */
 	ath12k_hif_ce_irq_enable(ar->ab);
