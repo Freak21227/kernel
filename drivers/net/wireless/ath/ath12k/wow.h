@@ -7,10 +7,8 @@
 #ifndef ATH12K_WOW_H
 #define ATH12K_WOW_H
 
-#define ATH12K_WOW_RETRY_NUM		10
 /* Suspends called off in a row before one goes on without WoW */
-#define ATH12K_WOW_REFUSED_MAX		3
-#define ATH12K_WOW_RETRY_WAIT_MS	200
+#define ATH12K_WOW_REFUSED_MAX		30
 #define ATH12K_WOW_PATTERNS		22
 
 struct ath12k_wow {
