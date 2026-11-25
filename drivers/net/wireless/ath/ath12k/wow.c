@@ -945,6 +945,9 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 
 	lockdep_assert_wiphy(hw->wiphy);
 
+	/* mac80211 cancelled a running scan: finish it before sleeping */
+	ath12k_mac_scan_flush(ar);
+
 	ret =  ath12k_wow_cleanup(ar);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",

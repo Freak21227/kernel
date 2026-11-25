@@ -183,6 +183,7 @@ int ath12k_mac_wait_tx_complete(struct ath12k *ar);
 struct ath12k_link_vif *ath12k_mac_wow_nd_vdev_get(struct ath12k *ar,
 						   bool *created);
 void ath12k_mac_wow_nd_vdev_put(struct ath12k_link_vif *arvif);
+void ath12k_mac_scan_flush(struct ath12k *ar);
 void ath12k_mac_handle_beacon(struct ath12k *ar, struct sk_buff *skb);
 void ath12k_mac_handle_beacon_miss(struct ath12k *ar,
 				   struct ath12k_link_vif *arvif);

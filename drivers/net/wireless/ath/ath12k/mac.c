@@ -5341,6 +5341,24 @@ static void ath12k_scan_abort(struct ath12k *ar)
 	spin_unlock_bh(&ar->data_lock);
 }
 
+/*
+ * End any scan now and report it to mac80211. Its end is reported from
+ * vdev_clean_wk, a wiphy work; queued while the wiphy lock is held (by a
+ * suspend), it runs only after the resume, so mac80211 resumes with its
+ * hw scan still running and refuses every later scan.
+ */
+void ath12k_mac_scan_flush(struct ath12k *ar)
+{
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
+
+	lockdep_assert_wiphy(hw->wiphy);
+
+	ath12k_scan_abort(ar);
+	/* Not _sync: the timeout work takes the wiphy lock held here */
+	cancel_delayed_work(&ar->scan.timeout);
+	wiphy_work_flush(hw->wiphy, &ar->scan.vdev_clean_wk);
+}
+
 static void ath12k_scan_timeout_work(struct work_struct *work)
 {
 	struct ath12k *ar = container_of(work, struct ath12k,
