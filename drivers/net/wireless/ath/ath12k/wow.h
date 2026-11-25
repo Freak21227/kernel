@@ -11,12 +11,18 @@
 #define ATH12K_WOW_REFUSED_MAX		30
 #define ATH12K_WOW_PATTERNS		22
 
+struct ath12k_link_vif;
+
 struct ath12k_wow {
 	u32 max_num_patterns;
 	struct completion wakeup_completed;
 	struct wiphy_wowlan_support wowlan_support;
 	/* Suspends in a row the firmware refused WoW for */
 	u32 refused;
+	/* vdev created for net-detect while not connected, if any */
+	struct ath12k_link_vif *nd_arvif;
+	/* vdev net-detect runs on, while ar->nlo_enabled */
+	u32 nlo_vdev_id;
 };
 
 struct ath12k_pkt_pattern {

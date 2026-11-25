@@ -10937,6 +10937,88 @@ unlock:
 	return arvif->ar;
 }
 
+#ifdef CONFIG_PM
+struct ath12k_mac_nd_vif_iter {
+	struct ieee80211_vif *vif;
+};
+
+static void ath12k_mac_nd_vif_iter(void *data, u8 *mac,
+				   struct ieee80211_vif *vif)
+{
+	struct ath12k_mac_nd_vif_iter *iter = data;
+	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
+
+	if (iter->vif || vif->type != NL80211_IFTYPE_STATION || vif->p2p ||
+	    ahvif->vdev_type != WMI_VDEV_TYPE_STA)
+		return;
+
+	iter->vif = vif;
+}
+
+/*
+ * Net-detect in WoW needs a vdev to run the firmware scans on, but a
+ * station that is not connected has none: its vdev is only created for
+ * a connection or a scan, and the scan one is deleted when the scan ends.
+ * Find the vdev of the first station on @ar, creating one on a scan link
+ * when there is none. *@created tells the caller to release it with
+ * ath12k_mac_wow_nd_vdev_put() on resume.
+ */
+struct ath12k_link_vif *ath12k_mac_wow_nd_vdev_get(struct ath12k *ar,
+						   bool *created)
+{
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(ar);
+	struct ath12k_mac_nd_vif_iter iter = {};
+	struct ath12k_link_vif *arvif;
+	struct ath12k_vif *ahvif;
+	u8 link_id;
+	int ret;
+
+	lockdep_assert_wiphy(hw->wiphy);
+
+	*created = false;
+
+	ieee80211_iterate_active_interfaces_mtx(hw, IEEE80211_IFACE_ITER_NORMAL,
+						ath12k_mac_nd_vif_iter, &iter);
+	if (!iter.vif)
+		return ERR_PTR(-ENOENT);
+
+	ahvif = ath12k_vif_to_ahvif(iter.vif);
+	link_id = ath12k_mac_find_link_id_by_ar(ahvif, ar);
+	if (link_id >= ATH12K_NUM_MAX_LINKS)
+		return ERR_PTR(-EBUSY);
+
+	arvif = ath12k_mac_assign_link_vif(ar->ah, iter.vif, link_id);
+	if (!arvif)
+		return ERR_PTR(-ENOMEM);
+
+	if (arvif->is_created)
+		return arvif;
+
+	ret = ath12k_mac_vdev_create(ar, arvif);
+	if (ret) {
+		ath12k_mac_unassign_link_vif(arvif);
+		return ERR_PTR(ret);
+	}
+
+	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
+		   "mac net-detect vdev %d created (link id %u)\n",
+		   arvif->vdev_id, arvif->link_id);
+	*created = true;
+
+	return arvif;
+}
+
+void ath12k_mac_wow_nd_vdev_put(struct ath12k_link_vif *arvif)
+{
+	struct ieee80211_hw *hw = ath12k_ar_to_hw(arvif->ar);
+
+	lockdep_assert_wiphy(hw->wiphy);
+
+	ath12k_mac_remove_link_interface(hw, arvif);
+	ath12k_mac_unassign_link_vif(arvif);
+}
+#endif
+
 int ath12k_mac_op_add_interface(struct ieee80211_hw *hw,
 				struct ieee80211_vif *vif)
 {

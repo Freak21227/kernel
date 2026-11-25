@@ -265,7 +265,8 @@ ath12k_wow_pno_check_and_convert(struct ath12k *ar, u32 vdev_id,
 				 const struct cfg80211_sched_scan_request *nd_config,
 				 struct wmi_pno_scan_req_arg *pno)
 {
-	int i, j;
+	struct ieee80211_channel *chans[WMI_PNO_MAX_NETW_CHANNELS_EX];
+	int i, j, n_chans = 0;
 	u8 ssid_len;
 
 	pno->enable = 1;
@@ -276,8 +277,25 @@ ath12k_wow_pno_check_and_convert(struct ath12k *ar, u32 vdev_id,
 	    pno->uc_networks_count > WMI_PNO_MAX_SUPP_NETWORKS)
 		return -EINVAL;
 
-	if (nd_config->n_channels > WMI_PNO_MAX_NETW_CHANNELS_EX)
-		return -EINVAL;
+	/*
+	 * The firmware takes at most WMI_PNO_MAX_NETW_CHANNELS_EX channels,
+	 * and a phone has about 100 with 6 GHz: keep 6 GHz to its preferred
+	 * scanning channels then, as phones scan, rather than refusing.
+	 */
+	for (j = 0; j < nd_config->n_channels; j++) {
+		struct ieee80211_channel *chan = nd_config->channels[j];
+
+		if (nd_config->n_channels > WMI_PNO_MAX_NETW_CHANNELS_EX &&
+		    chan->band == NL80211_BAND_6GHZ &&
+		    !cfg80211_channel_is_psc(chan))
+			continue;
+		if (n_chans == WMI_PNO_MAX_NETW_CHANNELS_EX)
+			break;
+		chans[n_chans++] = chan;
+	}
+	if (n_chans < nd_config->n_channels)
+		ath12k_warn(ar->ab, "net-detect on %d of %d channels\n",
+			    n_chans, nd_config->n_channels);
 
 	/* Filling per profile params */
 	for (i = 0; i < pno->uc_networks_count; i++) {
@@ -296,13 +314,11 @@ ath12k_wow_pno_check_and_convert(struct ath12k *ar, u32 vdev_id,
 		pno->a_networks[i].bcast_nw_type  = 0;
 
 		/* Copying list of valid channel into request */
-		pno->a_networks[i].channel_count = nd_config->n_channels;
+		pno->a_networks[i].channel_count = n_chans;
 		pno->a_networks[i].rssi_threshold = nd_config->match_sets[i].rssi_thold;
 
-		for (j = 0; j < nd_config->n_channels; j++) {
-			pno->a_networks[i].channels[j] =
-					nd_config->channels[j]->center_freq;
-		}
+		for (j = 0; j < n_chans; j++)
+			pno->a_networks[i].channels[j] = chans[j]->center_freq;
 	}
 
 	/* set scan to passive if no SSIDs are specified in the request */
@@ -396,13 +412,16 @@ static int ath12k_wow_vif_set_wakeups(struct ath12k_link_vif *arvif,
 			if (!pno)
 				return -ENOMEM;
 
-			ar->nlo_enabled = true;
-
 			ret = ath12k_wow_pno_check_and_convert(ar, arvif->vdev_id,
 							       wowlan->nd_config, pno);
 			if (!ret) {
 				ath12k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
+				ar->nlo_enabled = true;
+				ar->wow.nlo_vdev_id = arvif->vdev_id;
 				__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
+			} else {
+				ath12k_warn(ar->ab, "net-detect request refused: %d\n",
+					    ret);
 			}
 
 			kfree(pno);
@@ -509,54 +528,92 @@ static int ath12k_wow_vdev_clean_nlo(struct ath12k *ar, u32 vdev_id)
 		return -ENOMEM;
 
 	pno->enable = 0;
-	ret = ath12k_wmi_wow_config_pno(ar, vdev_id, pno);
-	if (ret) {
-		ath12k_warn(ar->ab, "failed to disable PNO: %d", ret);
-		goto out;
-	}
-
 	ar->nlo_enabled = false;
+	ret = ath12k_wmi_wow_config_pno(ar, vdev_id, pno);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to disable PNO: %d", ret);
 
-out:
 	kfree(pno);
 	return ret;
 }
 
-static int ath12k_wow_vif_clean_nlo(struct ath12k_link_vif *arvif)
-{
-	struct ath12k *ar = arvif->ar;
-
-	switch (arvif->ahvif->vdev_type) {
-	case WMI_VDEV_TYPE_STA:
-		return ath12k_wow_vdev_clean_nlo(ar, arvif->vdev_id);
-	default:
-		return 0;
-	}
-}
-
+/*
+ * Stop net-detect on the vdev it was set on. That may be the scan-link vdev
+ * of a station that is not connected (ath12k_wow_set_nd_vdev()), which a
+ * walk over the default links would miss, leaving nlo_enabled set and
+ * net-detect off for every later suspend.
+ */
 static int ath12k_wow_nlo_cleanup(struct ath12k *ar)
 {
-	struct ath12k_link_vif *arvif;
 	int ret;
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
-	list_for_each_entry(arvif, &ar->arvifs, list) {
-		if (arvif != &arvif->ahvif->deflink)
-			continue;
+	ret = ath12k_wow_vdev_clean_nlo(ar, ar->wow.nlo_vdev_id);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to clean nlo settings on vdev %i: %d\n",
+			    ar->wow.nlo_vdev_id, ret);
 
-		if (ath12k_wow_is_p2p_vdev(arvif->ahvif))
-			continue;
+	return ret;
+}
 
-		ret = ath12k_wow_vif_clean_nlo(arvif);
-		if (ret) {
-			ath12k_warn(ar->ab, "failed to clean nlo settings on vdev %i: %d\n",
-				    arvif->vdev_id, ret);
-			return ret;
-		}
+/*
+ * A station that is not connected has no vdev, so ath12k_wow_set_wakeups()
+ * skipped its net-detect: give it one for the sleep.
+ */
+static void ath12k_wow_nd_vdev_release(struct ath12k *ar);
+
+static int ath12k_wow_set_nd_vdev(struct ath12k *ar,
+				  struct cfg80211_wowlan *wowlan)
+{
+	struct ath12k_link_vif *arvif;
+	bool created;
+	int ret;
+
+	if (!wowlan->nd_config || ar->nlo_enabled)
+		return 0;
+
+	arvif = ath12k_mac_wow_nd_vdev_get(ar, &created);
+	if (IS_ERR(arvif)) {
+		ath12k_warn(ar->ab, "no vdev for net-detect: %ld\n",
+			    PTR_ERR(arvif));
+		return 0;
+	}
+
+	if (created)
+		ar->wow.nd_arvif = arvif;
+
+	ret = ath12k_wow_vif_set_wakeups(arvif, wowlan);
+	if (ret) {
+		/* Sleep with WoW all the same, without net-detect */
+		ath12k_warn(ar->ab, "failed to set net-detect on vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+		ath12k_wow_nd_vdev_release(ar);
 	}
 
 	return 0;
+}
+
+static void ath12k_wow_nd_vdev_release(struct ath12k *ar)
+{
+	struct ath12k_link_vif *arvif = ar->wow.nd_arvif;
+	int ret;
+
+	if (!arvif)
+		return;
+
+	ar->wow.nd_arvif = NULL;
+
+	/* The firmware is gone: the recovery drops the vdevs */
+	if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_UNRESPONSIVE, &ar->ab->dev_flags))
+		return;
+
+	ret = ath12k_wow_nlo_cleanup(ar);
+	if (ret)
+		ath12k_warn(ar->ab, "failed to cleanup nlo: %d\n", ret);
+
+	ath12k_mac_wow_nd_vdev_put(arvif);
 }
 
 static int ath12k_wow_set_hw_filter(struct ath12k *ar)
@@ -902,6 +959,10 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
+	ret = ath12k_wow_set_nd_vdev(ar, wowlan);
+	if (ret)
+		goto cleanup;
+
 	ret = ath12k_wow_protocol_offload(ar, true);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to set wow protocol offload events: %d\n",
@@ -942,6 +1003,7 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 		ath12k_warn(ar->ab, "wow refused (%u in a row), suspend called off\n",
 			    ar->wow.refused);
 		ath12k_wow_undo_suspend(ar);
+		ath12k_wow_nd_vdev_release(ar);
 		return -EBUSY;
 	}
 	if (ret) {
@@ -967,6 +1029,7 @@ wakeup:
 
 cleanup:
 	ath12k_wow_cleanup(ar);
+	ath12k_wow_nd_vdev_release(ar);
 
 exit:
 	return ret ? 1 : 0;
@@ -1016,11 +1079,12 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 		goto exit;
 	}
 
+	/* Not fatal: the firmware drops it with the vdev or the next config */
 	ret = ath12k_wow_nlo_cleanup(ar);
-	if (ret) {
+	if (ret)
 		ath12k_warn(ar->ab, "failed to cleanup nlo: %d\n", ret);
-		goto exit;
-	}
+
+	ath12k_wow_nd_vdev_release(ar);
 
 	ret = ath12k_wow_clear_hw_filter(ar);
 	if (ret) {
@@ -1045,6 +1109,8 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 
 exit:
 	if (ret) {
+		ath12k_wow_nd_vdev_release(ar);
+
 		switch (ah->state) {
 		case ATH12K_HW_STATE_ON:
 			ah->state = ATH12K_HW_STATE_RESTARTING;
