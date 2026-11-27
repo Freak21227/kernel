@@ -100,6 +100,7 @@ struct ft3683_ts {
 	struct gpio_desc *reset_gpio;
 	struct regulator *avdd;
 	struct regulator *iovdd;
+	bool powered;
 
 	/*
 	 * Bus buffers. The interrupt is disabled whenever the bus is used
@@ -246,70 +247,6 @@ static void ft3683_release_contacts(struct ft3683_ts *ts)
 	input_sync(ts->input);
 }
 
-static irqreturn_t ft3683_irq(int irq, void *dev_id)
-{
-	struct ft3683_ts *ts = dev_id;
-	struct device *dev = &ts->spi->dev;
-	u8 buf[FT3683_TOUCH_LEN];
-	unsigned int type, num, i;
-	size_t offset, stride;
-	bool hires = false;
-	int error;
-
-	error = ft3683_read(ts, FT3683_REG_TOUCH, buf, sizeof(buf));
-	if (error) {
-		dev_err_ratelimited(dev, "failed to read touch data: %d\n",
-				    error);
-		return IRQ_HANDLED;
-	}
-
-	/* Firmware (re)started: drop every contact. */
-	if (get_unaligned_be32(&buf[1]) == 0xffffffff) {
-		dev_dbg(dev, "firmware reset detected\n");
-		ft3683_release_contacts(ts);
-		return IRQ_HANDLED;
-	}
-
-	type = buf[FT3683_TOUCH_TYPE] >> 4;
-	num = buf[FT3683_TOUCH_TYPE] & 0x0f;
-
-	switch (type) {
-	case FT3683_TYPE_DEFAULT:
-		/* Every slot is sent, terminated by an invalid id. */
-		offset = 2;
-		stride = FT3683_POINT_LEN;
-		num = FT3683_MAX_TOUCHES;
-		break;
-	case FT3683_TYPE_HIRES:
-		offset = 4;
-		stride = FT3683_POINT_LEN_HIRES;
-		hires = true;
-		break;
-	case FT3683_TYPE_EXTRA:
-		offset = 4;
-		stride = FT3683_POINT_LEN;
-		break;
-	default:
-		dev_dbg(dev, "ignoring event type %#x\n", type);
-		return IRQ_HANDLED;
-	}
-
-	num = min(num, FT3683_MAX_TOUCHES);
-	for (i = 0; i < num; i++) {
-		const u8 *p = &buf[offset + i * stride];
-
-		if ((p[2] >> 4) >= FT3683_MAX_TOUCHES)
-			break;
-
-		ft3683_report_point(ts, p, hires);
-	}
-
-	input_mt_sync_frame(ts->input);
-	input_sync(ts->input);
-
-	return IRQ_HANDLED;
-}
-
 static int ft3683_wait_ready(struct ft3683_ts *ts)
 {
 	unsigned int elapsed = 0;
@@ -360,6 +297,99 @@ static int ft3683_set_report_mode(struct ft3683_ts *ts)
 	return error ?: -EIO;
 }
 
+/*
+ * The firmware restarted on its own (watchdog, ESD, panel power cycle) and
+ * came back streaming raw frames: release every contact and select point
+ * reporting again.
+ */
+static void ft3683_recover(struct ft3683_ts *ts)
+{
+	struct device *dev = &ts->spi->dev;
+	int error;
+
+	ft3683_release_contacts(ts);
+
+	error = ft3683_wait_ready(ts);
+	if (!error)
+		error = ft3683_set_report_mode(ts);
+	if (error)
+		dev_err_ratelimited(dev, "failed to recover after firmware restart: %d\n",
+				    error);
+	else
+		dev_info_ratelimited(dev, "firmware restarted, point reporting restored\n");
+}
+
+static irqreturn_t ft3683_irq(int irq, void *dev_id)
+{
+	struct ft3683_ts *ts = dev_id;
+	struct device *dev = &ts->spi->dev;
+	u8 buf[FT3683_TOUCH_LEN];
+	unsigned int type, num, i;
+	size_t offset, stride;
+	bool hires = false;
+	u8 mode;
+	int error;
+
+	error = ft3683_read(ts, FT3683_REG_TOUCH, buf, sizeof(buf));
+	if (error) {
+		dev_err_ratelimited(dev, "failed to read touch data: %d\n",
+				    error);
+		return IRQ_HANDLED;
+	}
+
+	/* Firmware (re)started: drop every contact and set it up again. */
+	if (get_unaligned_be32(&buf[1]) == 0xffffffff) {
+		ft3683_recover(ts);
+		return IRQ_HANDLED;
+	}
+
+	type = buf[FT3683_TOUCH_TYPE] >> 4;
+	num = buf[FT3683_TOUCH_TYPE] & 0x0f;
+
+	switch (type) {
+	case FT3683_TYPE_DEFAULT:
+		/* Every slot is sent, terminated by an invalid id. */
+		offset = 2;
+		stride = FT3683_POINT_LEN;
+		num = FT3683_MAX_TOUCHES;
+		break;
+	case FT3683_TYPE_HIRES:
+		offset = 4;
+		stride = FT3683_POINT_LEN_HIRES;
+		hires = true;
+		break;
+	case FT3683_TYPE_EXTRA:
+		offset = 4;
+		stride = FT3683_POINT_LEN;
+		break;
+	default:
+		/*
+		 * Raw frame streaming also ends up here: check that point
+		 * reporting is still selected.
+		 */
+		dev_dbg(dev, "ignoring event type %#x\n", type);
+		if (!ft3683_read_reg(ts, FT3683_REG_REPORT_MODE, &mode) &&
+		    mode != FT3683_REPORT_MODE_TIC)
+			ft3683_recover(ts);
+		return IRQ_HANDLED;
+	}
+
+	num = min(num, FT3683_MAX_TOUCHES);
+	for (i = 0; i < num; i++) {
+		const u8 *p = &buf[offset + i * stride];
+
+		if ((p[2] >> 4) >= FT3683_MAX_TOUCHES)
+			break;
+
+		ft3683_report_point(ts, p, hires);
+	}
+
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+
+	return IRQ_HANDLED;
+}
+
 static int ft3683_power_on(struct ft3683_ts *ts)
 {
 	int error;
@@ -391,11 +421,16 @@ static int ft3683_power_on(struct ft3683_ts *ts)
 		return error;
 	}
 
+	ts->powered = true;
+
 	return 0;
 }
 
 static void ft3683_power_off(struct ft3683_ts *ts)
 {
+	if (!ts->powered)
+		return;
+
 	/*
 	 * Tell the firmware that the host is about to pull reset, so that
 	 * it can park the analog front end; otherwise AVDD may overshoot
@@ -409,6 +444,7 @@ static void ft3683_power_off(struct ft3683_ts *ts)
 
 	regulator_disable(ts->avdd);
 	regulator_disable(ts->iovdd);
+	ts->powered = false;
 }
 
 static void ft3683_power_off_action(void *data)
@@ -552,7 +588,12 @@ static int ft3683_resume(struct device *dev)
 
 	pinctrl_pm_select_default_state(dev);
 
+	/* A single failed power-up would leave the touchscreen dead. */
 	error = ft3683_power_on(ts);
+	if (error) {
+		dev_warn(dev, "power on failed (%d), retrying\n", error);
+		error = ft3683_power_on(ts);
+	}
 	if (error)
 		return error;
 
