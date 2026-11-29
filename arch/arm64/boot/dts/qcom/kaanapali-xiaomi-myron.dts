@@ -1779,18 +1779,21 @@
 	};
 };
 
-/* GPU passive trips at 95 C like stock's gpu tj_cfg (was 105 C). */
-&gpuss_0_alert0 { temperature = <95000>; };
-&gpuss_1_alert0 { temperature = <95000>; };
-&gpuss_2_alert0 { temperature = <95000>; };
-&gpuss_3_alert0 { temperature = <95000>; };
-&gpuss_4_alert0 { temperature = <95000>; };
-&gpuss_5_alert0 { temperature = <95000>; };
-&gpuss_6_alert0 { temperature = <95000>; };
-&gpuss_7_alert0 { temperature = <95000>; };
-&gpuss_8_alert0 { temperature = <95000>; };
-&gpuss_9_alert0 { temperature = <95000>; };
-&gpuss_10_alert0 { temperature = <95000>; };
+/*
+ * GPU passive trips at 110 C (SoC default 105 C, stock tj_cfg 95 C): let the GPU keep its clock
+ * longer under gaming loads; hot (120 C) and critical (125 C) trips stay as they are.
+ */
+&gpuss_0_alert0 { temperature = <110000>; };
+&gpuss_1_alert0 { temperature = <110000>; };
+&gpuss_2_alert0 { temperature = <110000>; };
+&gpuss_3_alert0 { temperature = <110000>; };
+&gpuss_4_alert0 { temperature = <110000>; };
+&gpuss_5_alert0 { temperature = <110000>; };
+&gpuss_6_alert0 { temperature = <110000>; };
+&gpuss_7_alert0 { temperature = <110000>; };
+&gpuss_8_alert0 { temperature = <110000>; };
+&gpuss_9_alert0 { temperature = <110000>; };
+&gpuss_10_alert0 { temperature = <110000>; };
 
 /*
  * CPU: stock has no in-kernel CPU trip below 118 C (its thermal-engine daemon throttles from
