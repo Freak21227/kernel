@@ -13,7 +13,7 @@
  *  - the memory map comes from UEFI, so the /memory node is ignored;
  *  - the UEFI GOP framebuffer (efifb) is the console until msm DRM takes
  *    over the panel;
- *  - enabled so far: UFS storage, USB (peripheral, high-speed), the buttons
+ *  - enabled so far: UFS storage, USB-C (dual role via UCSI), the buttons
  *    and the DSI panel.
  */
 
@@ -99,9 +99,10 @@
 	/*
 	 * Charger and USB-C state from the SoCCP ("PMIC_RTR_SOCCP_APPS"). The
 	 * Xiaomi firmware has no battery manager service but its own "MCA"
-	 * property protocol. The connector is not wired to the USB controller
-	 * yet: USB stays a high-speed peripheral until role switching is
-	 * brought up.
+	 * property protocol; UCSI and the altmode notifications are the
+	 * standard ones. UCSI drives the data role of the controller, altmode
+	 * the orientation of the QMP combo PHY. The firmware switches the VBUS
+	 * boost on by itself when a sink is attached (see &usb).
 	 */
 	pmic-glink {
 		compatible = "xiaomi,kaanapali-pmic-glink",
@@ -116,6 +117,34 @@
 
 			power-role = "dual";
 			data-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					pmic_glink_hs_in: endpoint {
+						remote-endpoint = <&usb_dwc3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					pmic_glink_ss_in: endpoint {
+						remote-endpoint = <&usb_dp_qmpphy_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					pmic_glink_sbu: endpoint {
+					};
+				};
+			};
 		};
 	};
 
@@ -1651,20 +1680,18 @@
 };
 
 /*
- * USB: peripheral-only, high-speed. Type-C role/orientation handling goes
- * through pmic-glink, which needs the SoCCP firmware; until that is brought
- * up, run the controller as a plain USB 2.0 gadget (serial / ethernet).
+ * The charger firmware only turns the VBUS boost on, and only reports a sink
+ * over UCSI, while the controller is in host mode: rest as a host so that
+ * devices are seen, UCSI moves it to device mode when a host is attached.
  */
 &usb {
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
-
-	phys = <&usb_hsphy>;
-	phy-names = "usb2-phy";
-
-	/delete-property/ usb-role-switch;
+	role-switch-default-mode = "host";
 
 	status = "okay";
+};
+
+&usb_dwc3_hs {
+	remote-endpoint = <&pmic_glink_hs_in>;
 };
 
 &usb_hsphy {
@@ -1674,4 +1701,16 @@
 	phys = <&pmih0108_e1_eusb2_repeater>;
 
 	status = "okay";
+};
+
+/* Supplies as in the stock "usb3_phy": vdda-phy L1D (1.2 V), vdda-pll L4F */
+&usb_dp_qmpphy {
+	vdda-phy-supply = <&vreg_l1d_1p2>;
+	vdda-pll-supply = <&vreg_l4f_0p8>;
+
+	status = "okay";
+};
+
+&usb_dp_qmpphy_out {
+	remote-endpoint = <&pmic_glink_ss_in>;
 };
