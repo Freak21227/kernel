@@ -1170,6 +1170,15 @@
 	};
 };
 
+/*
+ * No driver claims the crypto engine (CRYPTO_DEV_QCE depends on BROKEN), so
+ * the interconnect providers it votes on would wait for it forever and keep
+ * their boot-time bandwidth votes.
+ */
+&crypto {
+	status = "disabled";
+};
+
 &gpu {
 	status = "okay";
 };
