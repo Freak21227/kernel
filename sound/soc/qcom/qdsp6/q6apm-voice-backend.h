@@ -35,6 +35,22 @@ static const struct q6apm_voice_board q6apm_voice_boards[] = {
 		.tx_decimators = 0x1,
 		.volume_levels = 6,
 	},
+	{
+		/*
+		 * TFA9865 amplifiers on primary TDM, which only play 32-bit
+		 * samples; the microphones come through the VA macro, whose
+		 * decimator 0 reads DMIC0, the bottom microphone.
+		 */
+		.compatible = "xiaomi,myron",
+		.firmware = "qcom/kaanapali/xiaomi/myron/voice.bin",
+		.rx_port = PRIMARY_TDM_RX_0,
+		.tx_port = VA_CODEC_DMA_TX_0,
+		.rx_rate = 48000,
+		.rx_format = SNDRV_PCM_FORMAT_S32_LE,
+		.tx_decimators = 0x1,
+		/* The stock ACDB calibrates 11 call volume levels */
+		.volume_levels = 11,
+	},
 };
 
 static inline const struct q6apm_voice_board *q6apm_voice_board(void)
