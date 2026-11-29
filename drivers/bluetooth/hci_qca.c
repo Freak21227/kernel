@@ -620,6 +620,27 @@ static int qca_open(struct hci_uart *hu)
 
 	hu->priv = qca;
 
+	/* A controller that can wake the host through its UART (an RX wake
+	 * interrupt) keeps its links across system sleep, as on Android: its
+	 * in-band sleep wakes the host for traffic. The core's suspend
+	 * notifier would instead disconnect every device on each suspend, so
+	 * headphones drop and reconnect whenever a phone sleeps.
+	 */
+	if (hu->serdev) {
+		struct device *dev;
+
+		/* The wake interrupt belongs to the UART, above the serial
+		 * core's port devices.
+		 */
+		for (dev = hu->serdev->ctrl->dev.parent; dev; dev = dev->parent) {
+			if (device_may_wakeup(dev)) {
+				set_bit(HCI_UART_NO_SUSPEND_NOTIFIER,
+					&hu->flags);
+				break;
+			}
+		}
+	}
+
 	if (hu->serdev) {
 		qcadev = serdev_device_get_drvdata(hu->serdev);
 
