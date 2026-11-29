@@ -1096,14 +1096,22 @@ static const struct of_device_id msm_gpu_match[] = {
 static int add_gpu_components(struct device *dev,
 			      struct component_match **matchptr)
 {
-	struct device_node *np;
+	struct device_node *np, *gmu_np;
 
 	np = of_find_matching_node(NULL, msm_gpu_match);
 	if (!np)
 		return 0;
 
-	if (msm_gpu_node_present(np))
+	if (msm_gpu_node_present(np)) {
 		drm_of_component_match_add(dev, matchptr, component_compare_of, np);
+
+		/* The GMU binds after the GPU, which hands it its a6xx_gpu */
+		gmu_np = of_parse_phandle(np, "qcom,gmu", 0);
+		if (of_device_is_available(gmu_np))
+			drm_of_component_match_add(dev, matchptr,
+						   component_compare_of, gmu_np);
+		of_node_put(gmu_np);
+	}
 
 	of_node_put(np);
 
@@ -1172,10 +1180,26 @@ int msm_drv_probe(struct device *master_dev,
 	return 0;
 }
 
-int msm_gpu_probe(struct platform_device *pdev,
-		  const struct component_ops *ops)
+static int msm_gpu_drm_bind(struct device *dev)
+{
+	return msm_drm_init(dev, &msm_gpu_driver, NULL);
+}
+
+static void msm_gpu_drm_unbind(struct device *dev)
+{
+	msm_drm_uninit(dev, NULL);
+}
+
+static const struct component_master_ops msm_gpu_drm_ops = {
+	.bind = msm_gpu_drm_bind,
+	.unbind = msm_gpu_drm_unbind,
+};
+
+int msm_gpu_probe(struct platform_device *pdev)
 {
 	struct msm_drm_private *priv;
+	struct component_match *match = NULL;
+	struct device_node *gmu_np;
 	int ret;
 
 	priv = devm_kzalloc_obj(&pdev->dev, *priv);
@@ -1191,13 +1215,25 @@ int msm_gpu_probe(struct platform_device *pdev,
 	if (ret)
 		return ret;
 
-	return msm_drm_init(&pdev->dev, &msm_gpu_driver, ops);
+	/*
+	 * The GPU pdev is both the component master and, added by
+	 * adreno_probe(), its first component; the GMU is the second.
+	 */
+	drm_of_component_match_add(&pdev->dev, &match, component_compare_of,
+				   pdev->dev.of_node);
+	gmu_np = of_parse_phandle(pdev->dev.of_node, "qcom,gmu", 0);
+	if (of_device_is_available(gmu_np))
+		drm_of_component_match_add(&pdev->dev, &match,
+					   component_compare_of, gmu_np);
+	of_node_put(gmu_np);
+
+	return component_master_add_with_match(&pdev->dev, &msm_gpu_drm_ops,
+					       match);
 }
 
-void msm_gpu_remove(struct platform_device *pdev,
-		    const struct component_ops *ops)
+void msm_gpu_remove(struct platform_device *pdev)
 {
-	msm_drm_uninit(&pdev->dev, ops);
+	component_master_del(&pdev->dev, &msm_gpu_drm_ops);
 }
 
 static int __init msm_drm_register(void)

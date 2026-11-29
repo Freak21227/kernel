@@ -269,25 +269,41 @@ static const struct component_ops a3xx_ops = {
 	.unbind = adreno_unbind,
 };
 
-static int adreno_probe(struct platform_device *pdev)
+static bool adreno_separate_drm_dev(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 
-	if (of_device_is_compatible(node, "amd,imageon") ||
-	    (msm_separate_gpu_kms_components() && adreno_has_gpu(node)))
-		return msm_gpu_probe(pdev, &a3xx_ops);
+	return of_device_is_compatible(node, "amd,imageon") ||
+	       (msm_separate_gpu_kms_components() && adreno_has_gpu(node));
+}
 
-	return component_add(&pdev->dev, &a3xx_ops);
+static int adreno_probe(struct platform_device *pdev)
+{
+	int ret;
+
+	if (!adreno_separate_drm_dev(pdev))
+		return component_add(&pdev->dev, &a3xx_ops);
+
+	ret = msm_gpu_probe(pdev);
+	if (ret)
+		return ret;
+
+	ret = component_add(&pdev->dev, &a3xx_ops);
+	if (ret)
+		msm_gpu_remove(pdev);
+
+	return ret;
 }
 
 static void adreno_remove(struct platform_device *pdev)
 {
-	struct msm_drm_private *priv = platform_get_drvdata(pdev);
-
-	if (priv->kms_init)
-		component_del(&pdev->dev, &a3xx_ops);
-	else
-		msm_gpu_remove(pdev, &a3xx_ops);
+	/*
+	 * Not the drvdata: msm_gpu_init() replaces the msm_drm_private
+	 * of a separate GPU device with its adreno_smmu_priv.
+	 */
+	component_del(&pdev->dev, &a3xx_ops);
+	if (adreno_separate_drm_dev(pdev))
+		msm_gpu_remove(pdev);
 }
 
 static void adreno_shutdown(struct platform_device *pdev)
@@ -424,6 +440,7 @@ void __init adreno_register(void)
 		return;
 
 	platform_driver_register(&adreno_driver);
+	adreno_gmu_register();
 }
 
 void __exit adreno_unregister(void)
@@ -431,5 +448,6 @@ void __exit adreno_unregister(void)
 	if (skip_gpu)
 		return;
 
+	adreno_gmu_unregister();
 	platform_driver_unregister(&adreno_driver);
 }
