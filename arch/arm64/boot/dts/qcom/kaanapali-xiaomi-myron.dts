@@ -1743,3 +1743,363 @@
 &usb_dp_qmpphy_out {
 	remote-endpoint = <&pmic_glink_ss_in>;
 };
+
+/*
+ * Gaming tuning (values from the stock POCO F8 Ultra device tree where they exist).
+ *
+ * CPU capacities: stock capacity-dmips-mhz and dynamic-power-coefficient. Without them every
+ * core reports capacity 1024 and the scheduler never prefers the 4.4 GHz cpu6-7 for heavy
+ * threads; with them cpu0-5 (3.63 GHz) come out at ~0.78 of cpu6-7.
+ */
+&cpu0 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu1 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu2 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu3 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu4 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu5 { capacity-dmips-mhz = <1792>; dynamic-power-coefficient = <238>; };
+&cpu6 { capacity-dmips-mhz = <1894>; dynamic-power-coefficient = <588>; };
+&cpu7 { capacity-dmips-mhz = <1894>; dynamic-power-coefficient = <588>; };
+
+/*
+ * GPU: cap at 1100 MHz. Stock speed bins 1-3 have a 1100 MHz level between 1050 and 1200 MHz:
+ * RPMh level 0x1b0 (TURBO_L2), ACD 0x88295ffd, top bus vote. Add it with those values and drop
+ * 1200 MHz (TURBO_L3), which sustained loads cannot hold anyway (thermal throttling).
+ */
+&gpu_opp_table {
+	opp-1100000000 {
+		opp-hz = /bits/ 64 <1100000000>;
+		opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L2>;
+		opp-peak-kBps = <20832031>;
+		opp-supported-hw = <0x07>;
+		qcom,opp-acd-level = <0x88295ffd>;
+	};
+
+	opp-1200000000 {
+		status = "disabled";
+	};
+};
+
+/* GPU passive trips at 95 C like stock's gpu tj_cfg (was 105 C). */
+&gpuss_0_alert0 { temperature = <95000>; };
+&gpuss_1_alert0 { temperature = <95000>; };
+&gpuss_2_alert0 { temperature = <95000>; };
+&gpuss_3_alert0 { temperature = <95000>; };
+&gpuss_4_alert0 { temperature = <95000>; };
+&gpuss_5_alert0 { temperature = <95000>; };
+&gpuss_6_alert0 { temperature = <95000>; };
+&gpuss_7_alert0 { temperature = <95000>; };
+&gpuss_8_alert0 { temperature = <95000>; };
+&gpuss_9_alert0 { temperature = <95000>; };
+&gpuss_10_alert0 { temperature = <95000>; };
+
+/*
+ * CPU: stock has no in-kernel CPU trip below 118 C (its thermal-engine daemon throttles from
+ * userspace). Without that daemon the cores run into 100+ C and the LMh hardware limiter then
+ * cuts the cluster hard. Add a 100 C passive trip per CPU sensor, mapped to its cluster's
+ * cpufreq cooling device (policy0 = cpu0-5, policy6 = cpu6-7), so the kernel steps clocks down
+ * gradually first.
+ */
+
+&{/thermal-zones/cpu-0-0-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_0_0_alert0: cpu-0-0-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_0_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-0-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_0_1_alert0: cpu-0-0-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_0_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-1-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_1_0_alert0: cpu-0-1-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_1_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-1-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_1_1_alert0: cpu-0-1-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_1_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-2-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_2_0_alert0: cpu-0-2-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_2_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-2-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_2_1_alert0: cpu-0-2-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_2_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-3-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_3_0_alert0: cpu-0-3-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_3_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-3-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_3_1_alert0: cpu-0-3-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_3_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-4-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_4_0_alert0: cpu-0-4-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_4_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-4-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_4_1_alert0: cpu-0-4-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_4_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-5-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_5_0_alert0: cpu-0-5-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_5_0_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-0-5-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_0_5_1_alert0: cpu-0-5-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_0_5_1_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-1-0-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_1_0_0_alert0: cpu-1-0-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_1_0_0_alert0>;
+			cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-1-0-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_1_0_1_alert0: cpu-1-0-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_1_0_1_alert0>;
+			cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-1-1-0-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_1_1_0_alert0: cpu-1-1-0-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_1_1_0_alert0>;
+			cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu-1-1-1-thermal} {
+	polling-delay-passive = <10>;
+
+	trips {
+		cpu_1_1_1_alert0: cpu-1-1-1-alert0 {
+			temperature = <100000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&cpu_1_1_1_alert0>;
+			cooling-device = <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
