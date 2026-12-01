@@ -56,6 +56,7 @@ struct msm_dp_display_private {
 
 	struct mutex plugged_lock;
 	bool plugged;
+	bool sink_configured;
 	/* unplugged while the stream was on: retrain on the next plug */
 	bool link_lost;
 
@@ -285,6 +286,8 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
 	const struct drm_edid *drm_edid = NULL;
 
+	dp->sink_configured = false;
+
 	rc = drm_dp_read_dpcd_caps(dp->aux, dpcd);
 	if (rc)
 		goto end;
@@ -325,6 +328,8 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 	msm_dp_link_psm_config(dp->link, &dp->panel->link_info, false);
 
 	msm_dp_link_reset_phy_params_vx_px(dp->link);
+
+	dp->sink_configured = drm_edid;
 
 end:
 	drm_edid_free(drm_edid);
@@ -425,6 +430,9 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 			dp->link->sink_count);
 
 	guard(mutex)(&dp->plugged_lock);
+
+	if (dp->plugged && dp->sink_configured && !dp->link_lost)
+		return 0;
 
 	/*
 	 * The plugged state holds one runtime PM reference, dropped by the
@@ -528,6 +536,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 		pm_runtime_put_sync(&pdev->dev);
 		dp->plugged = false;
 	}
+	dp->sink_configured = false;
 
 	return 0;
 }
@@ -995,6 +1004,7 @@ end:
 	 * lose the state.
 	 */
 	if (!priv->plugged) {
+		priv->sink_configured = false;
 		if (phy_deinit) {
 			msm_dp_aux_enable_xfers(priv->aux, false);
 			msm_dp_display_host_phy_exit(priv);
