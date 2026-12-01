@@ -1691,8 +1691,12 @@
 
 		max-speed = <3200000>;
 
-		/* Stock bluetooth partition: image/brhbtfw20.tlv, brhbtnv20.bXX */
-		firmware-name = "brhbtnv20", "brhbtfw20.tlv";
+		/* Stock bluetooth partition: image/brhbtfw20.tlv, brhbtnv20.bXX.
+		 * The controller reports board ID 0 (-> generic brhbtnv20.bin, which
+		 * hears no adverts here); the stock b3e NVM receives devices down
+		 * to -107 dBm, b34/b35 and the linux-firmware .bin none.
+		 */
+		firmware-name = "brhbtnv20.b3e", "brhbtfw20.tlv";
 	};
 };
 
