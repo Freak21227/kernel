@@ -1356,6 +1356,12 @@
 	status = "okay";
 };
 
+&iris {
+	firmware-name = "qcom/kaanapali/xiaomi/myron/vpu40_2v.mbn";
+
+	status = "okay";
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/kaanapali/xiaomi/myron/adsp.mbn",
 			"qcom/kaanapali/xiaomi/myron/adsp_dtb.mbn";
