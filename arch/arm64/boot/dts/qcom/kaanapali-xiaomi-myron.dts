@@ -1872,9 +1872,10 @@
 /*
  * CPU: stock has no in-kernel CPU trip below 118 C (its thermal-engine daemon throttles from
  * userspace). Without that daemon the cores run into 100+ C and the LMh hardware limiter then
- * cuts the cluster hard. Add a 100 C passive trip per CPU sensor, mapped to its cluster's
+ * cuts the cluster hard. Add a 110 C passive trip per CPU sensor, mapped to its cluster's
  * cpufreq cooling device (policy0 = cpu0-5, policy6 = cpu6-7), so the kernel steps clocks down
- * gradually first.
+ * gradually first. At 100 C single hot spots crossed the trip within seconds under load and
+ * held cpu0-5 at 0.7-1.7 GHz; 110 C is still below the 118 C stock and 120 C SoC trips.
  */
 
 &{/thermal-zones/cpu-0-0-0-thermal} {
@@ -1882,7 +1883,7 @@
 
 	trips {
 		cpu_0_0_0_alert0: cpu-0-0-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1901,7 +1902,7 @@
 
 	trips {
 		cpu_0_0_1_alert0: cpu-0-0-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1920,7 +1921,7 @@
 
 	trips {
 		cpu_0_1_0_alert0: cpu-0-1-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1939,7 +1940,7 @@
 
 	trips {
 		cpu_0_1_1_alert0: cpu-0-1-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1958,7 +1959,7 @@
 
 	trips {
 		cpu_0_2_0_alert0: cpu-0-2-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1977,7 +1978,7 @@
 
 	trips {
 		cpu_0_2_1_alert0: cpu-0-2-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -1996,7 +1997,7 @@
 
 	trips {
 		cpu_0_3_0_alert0: cpu-0-3-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2015,7 +2016,7 @@
 
 	trips {
 		cpu_0_3_1_alert0: cpu-0-3-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2034,7 +2035,7 @@
 
 	trips {
 		cpu_0_4_0_alert0: cpu-0-4-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2053,7 +2054,7 @@
 
 	trips {
 		cpu_0_4_1_alert0: cpu-0-4-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2072,7 +2073,7 @@
 
 	trips {
 		cpu_0_5_0_alert0: cpu-0-5-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2091,7 +2092,7 @@
 
 	trips {
 		cpu_0_5_1_alert0: cpu-0-5-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2110,7 +2111,7 @@
 
 	trips {
 		cpu_1_0_0_alert0: cpu-1-0-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2129,7 +2130,7 @@
 
 	trips {
 		cpu_1_0_1_alert0: cpu-1-0-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2148,7 +2149,7 @@
 
 	trips {
 		cpu_1_1_0_alert0: cpu-1-1-0-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
@@ -2167,7 +2168,7 @@
 
 	trips {
 		cpu_1_1_1_alert0: cpu-1-1-1-alert0 {
-			temperature = <100000>;
+			temperature = <110000>;
 			hysteresis = <5000>;
 			type = "passive";
 		};
