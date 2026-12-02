@@ -1129,15 +1129,19 @@
 
 /*
  * DisplayPort alt mode on the USB-C port. HPD and orientation come from
- * pmic-glink altmode through the combo PHY. Two lanes, so USB3 keeps the
- * other two (stock: sde_dp@9ad2000, phy-version 0x800).
+ * pmic-glink altmode through the combo PHY. Up to four lanes: the combo
+ * PHY limits DP to two while the other pair carries USB3 (pin assignment
+ * D). The link stays at HBR2 at most, like the stock kernel
+ * (sde_dp@9ad2000: max-lclk 540 MHz, phy-version 0x800); four HBR2 lanes
+ * carry 3840x2160 at 60 Hz.
  */
 &mdss_dp0 {
 	status = "okay";
 };
 
 &mdss_dp0_out {
-	data-lanes = <0 1>;
+	data-lanes = <0 1 2 3>;
+	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000>;
 };
 
 /*
