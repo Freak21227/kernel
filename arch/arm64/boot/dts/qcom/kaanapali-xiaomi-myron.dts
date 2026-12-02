@@ -1129,11 +1129,13 @@
 
 /*
  * DisplayPort alt mode on the USB-C port. HPD and orientation come from
- * pmic-glink altmode through the combo PHY. Up to four lanes: the combo
- * PHY limits DP to two while the other pair carries USB3 (pin assignment
- * D). The link stays at HBR2 at most, like the stock kernel
- * (sde_dp@9ad2000: max-lclk 540 MHz, phy-version 0x800); four HBR2 lanes
- * carry 3840x2160 at 60 Hz.
+ * pmic-glink altmode through the combo PHY, which reports how many lanes
+ * its Type-C mode gives DP (two next to USB3; four only in DP-only mode,
+ * which needs the PHY and dwc3 to be Type-C mode switches - not yet).
+ * Link rates up to HBR3: two HBR3 lanes carry 3840x2160 at 60 Hz with
+ * the reduced-blanking timing DP monitors use. Stock stops at HBR2
+ * (sde_dp@9ad2000: max-lclk 540 MHz, phy-version 0x800); the PHY has the
+ * HBR3 tables and the controller falls back to HBR2 if training fails.
  */
 &mdss_dp0 {
 	status = "okay";
@@ -1141,7 +1143,7 @@
 
 &mdss_dp0_out {
 	data-lanes = <0 1 2 3>;
-	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000>;
+	link-frequencies = /bits/ 64 <1620000000 2700000000 5400000000 8100000000>;
 };
 
 /*
