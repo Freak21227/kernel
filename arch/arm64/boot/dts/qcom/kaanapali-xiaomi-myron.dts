@@ -1161,6 +1161,16 @@
 	pinctrl-0 = <&pcie0_default_state>;
 	pinctrl-names = "default";
 
+	/*
+	 * WAKE# (active low, stock wake-gpio = tlmm 104) belongs to the
+	 * controller, which arms it only while the Wi-Fi chip is armed for
+	 * wake-on-WLAN: on the Root Port the PCI core armed it for every
+	 * suspend, and a powered-off chip drags it low, waking the system at
+	 * once (as found on the RedMagic 11 Pro). The link is held through
+	 * suspend by CESTA (pcie_crm), not handed to the ADSP.
+	 */
+	wake-gpios = <&tlmm 104 GPIO_ACTIVE_LOW>;
+
 	status = "okay";
 };
 
@@ -1172,7 +1182,6 @@
 };
 
 &pcie_port0 {
-	wake-gpios = <&tlmm 104 GPIO_ACTIVE_HIGH>;
 	reset-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
 
 	wifi@0 {
@@ -1416,6 +1425,42 @@
 	firmware-name = "qcom/kaanapali/xiaomi/myron/soccp.mbn",
 			"qcom/kaanapali/xiaomi/myron/soccp_dtb.mbn";
 	status = "okay";
+
+	/*
+	 * The charger runs on SOCCP: its messages (a charger plugged in, the
+	 * battery state) must wake the phone, or a plug is only seen at the
+	 * next wakeup.
+	 */
+	glink-edge {
+		wakeup-source;
+	};
+};
+
+/*
+ * The audio DSP holds back what it has for the host (sensor events) while
+ * the host sleeps, unless the host tells it over SMP2P; it asks the host to
+ * wake through "sleepstate_see". As the stock FDT (smp2p-adsp, node
+ * qcom,smp2p-sleepstate).
+ */
+&{/smp2p-adsp} {
+	sleepstate_smp2p_out: sleepstate-out {
+		qcom,entry-name = "sleepstate";
+		#qcom,smem-state-cells = <1>;
+	};
+
+	sleepstate_smp2p_in: sleepstate-in {
+		qcom,entry-name = "sleepstate_see";
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+};
+
+/ {
+	smp2p-sleepstate {
+		compatible = "qcom,smp2p-sleepstate";
+		qcom,smem-states = <&sleepstate_smp2p_out 0>;
+		interrupts-extended = <&sleepstate_smp2p_in 0 IRQ_TYPE_EDGE_RISING>;
+	};
 };
 
 /*
@@ -1719,6 +1764,33 @@
 			bias-pull-up;
 		};
 	};
+
+	/* Bluetooth UART in system sleep: RX is the controller's wake line */
+	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
+		pins = "gpio24";
+		function = "gpio";
+		bias-bus-hold;
+	};
+
+	/* RTS low tells the controller it may wake the host at any time */
+	bt_uart_sleep_rts: bt-uart-sleep-rts-state {
+		pins = "gpio25";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	bt_uart_sleep_tx: bt-uart-sleep-tx-state {
+		pins = "gpio26";
+		function = "gpio";
+		bias-pull-up;
+	};
+
+	/* pulled up so a floating controller TX cannot wake the host */
+	bt_uart_sleep_rx: bt-uart-sleep-rx-state {
+		pins = "gpio27";
+		function = "gpio";
+		bias-pull-up;
+	};
 };
 
 &uart7 {
@@ -1726,6 +1798,18 @@
 };
 
 &uart18 {
+	/*
+	 * RX (gpio27) wakes the host when the controller pulls it low, as the
+	 * stock FDT has it (interrupts-extended ... tlmm 27); sleep pin states
+	 * as on the RedMagic 11 Pro and sc7280-qcard. Links stay up in sleep.
+	 */
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 27 IRQ_TYPE_EDGE_FALLING>;
+	pinctrl-names = "default", "sleep";
+	pinctrl-1 = <&bt_uart_sleep_cts>, <&bt_uart_sleep_rts>,
+		    <&bt_uart_sleep_tx>, <&bt_uart_sleep_rx>;
+
 	status = "okay";
 
 	bluetooth {
