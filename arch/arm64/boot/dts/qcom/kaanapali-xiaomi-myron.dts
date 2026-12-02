@@ -1129,9 +1129,10 @@
 
 /*
  * DisplayPort alt mode on the USB-C port. HPD and orientation come from
- * pmic-glink altmode through the combo PHY, which reports how many lanes
- * its Type-C mode gives DP (two next to USB3; four only in DP-only mode,
- * which needs the PHY and dwc3 to be Type-C mode switches - not yet).
+ * pmic-glink altmode through the combo PHY, a Type-C mode switch, which
+ * reports how many lanes its mode gives DP: four in DP-only mode (pin
+ * assignment C/E, the controller then runs USB 2.0 only, see &usb), two
+ * next to USB3 (D/F).
  * Link rates up to HBR3: two HBR3 lanes carry 3840x2160 at 60 Hz with
  * the reduced-blanking timing DP monitors use. Stock stops at HBR2
  * (sde_dp@9ad2000: max-lclk 540 MHz, phy-version 0x800); the PHY has the
@@ -1774,6 +1775,14 @@
  */
 &usb {
 	role-switch-default-mode = "host";
+
+	/*
+	 * Type-C mode switch: in DP-only modes (pin assignment C/E) the combo
+	 * PHY gives all four lanes to DisplayPort and stops the USB3 PIPE
+	 * clock, so the controller moves to the UTMI clock first and keeps
+	 * USB 2.0 running; it goes back to USB3 when DP leaves.
+	 */
+	mode-switch;
 
 	status = "okay";
 };
