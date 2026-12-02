@@ -1784,6 +1784,12 @@
 	 */
 	mode-switch;
 
+	/*
+	 * USB 3.2 Gen 1 at most, as stock: the msm glue caps the controller
+	 * with maximum_speed = "super-speed" and host-force-gen1.
+	 */
+	maximum-speed = "super-speed";
+
 	status = "okay";
 };
 
