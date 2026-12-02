@@ -5287,9 +5287,18 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		return 0;
 	}
 
-	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
-	if (!qmp->init_count)
+	/*
+	 * The mux still receives Type-C events, even if all PHYs are
+	 * uninitialized: nothing to reprogram then, but remember the mode, so
+	 * that the next init (e.g. DisplayPort's after HPD) comes up in it and
+	 * the DP lane count is right. A board whose controller does not use
+	 * the USB3 PHY gets its DP-only mode only this way.
+	 */
+	if (!qmp->init_count) {
+		qmp->qmpphy_mode = new_mode;
+		qmp_combo_dp_update_lanes(qmp);
 		return 0;
+	}
 
 	return qmp_combo_reconfigure_phy(qmp, new_mode);
 }
